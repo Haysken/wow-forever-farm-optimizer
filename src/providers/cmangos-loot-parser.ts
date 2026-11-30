@@ -284,6 +284,12 @@ export function resolveCmangosLootEntry(
   );
 }
 
+export interface CmangosSpawnStats {
+  spawnCount: number;
+  respawnSecsMin: number | null;
+  respawnSecsMax: number | null;
+}
+
 export interface ParsedCmangosDump {
   creatures: Map<number, CmangosCreatureMeta>;
   creatureLoot: Map<number, CmangosLootRow[]>;
@@ -291,6 +297,8 @@ export interface ParsedCmangosDump {
   itemLoot: Map<number, CmangosLootRow[]>;
   worldObjects: Map<number, CmangosWorldObjectMeta>;
   gameobjectLoot: Map<number, CmangosLootRow[]>;
+  creatureSpawns: Map<number, CmangosSpawnStats>;
+  worldObjectSpawns: Map<number, CmangosSpawnStats>;
 }
 
 function pushLootRow(map: Map<number, CmangosLootRow[]>, tuple: string[]) {
@@ -334,6 +342,43 @@ export async function parseCmangosGzipDump(
     itemLoot: new Map(),
     worldObjects: new Map(),
     gameobjectLoot: new Map(),
+    creatureSpawns: new Map(),
+    worldObjectSpawns: new Map(),
+  };
+
+  // Track creature & gameobject guid -> respawn timer & assigned entries
+  // Supports direct spawns (`creature`, `gameobject`), multi-entry spawns (`creature_spawn_entry`,
+  // `gameobject_spawn_entry`), and CMaNGOS shared spawn groups (`spawn_group`, `spawn_group_entry`, `spawn_group_spawn`).
+  const creatureGuidRespawn = new Map<number, { min: number; max: number }>();
+  const creatureGuidsByEntry = new Map<number, Set<number>>();
+  const goGuidRespawn = new Map<number, { min: number; max: number }>();
+  const goGuidsByEntry = new Map<number, Set<number>>();
+  const spawnGroupType = new Map<number, number>();
+  const spawnGroupEntries = new Map<number, number[]>();
+  const spawnGroupSpawns = new Map<number, number[]>();
+
+  const registerCreatureGuid = (entry: number, guid: number) => {
+    if (!Number.isInteger(entry) || entry <= 0 || !Number.isInteger(guid) || guid <= 0) {
+      return;
+    }
+    let set = creatureGuidsByEntry.get(entry);
+    if (!set) {
+      set = new Set();
+      creatureGuidsByEntry.set(entry, set);
+    }
+    set.add(guid);
+  };
+
+  const registerGoGuid = (entry: number, guid: number) => {
+    if (!Number.isInteger(entry) || entry <= 0 || !Number.isInteger(guid) || guid <= 0) {
+      return;
+    }
+    let set = goGuidsByEntry.get(entry);
+    if (!set) {
+      set = new Set();
+      goGuidsByEntry.set(entry, set);
+    }
+    set.add(guid);
   };
 
   const rawStream = typeof source === "string" ? createReadStream(source) : source;
@@ -341,7 +386,114 @@ export async function parseCmangosGzipDump(
   const rl = createInterface({ input: gunzip, crlfDelay: Infinity });
 
   for await (const line of rl) {
-    if (line.startsWith("INSERT INTO `creature_loot_template` VALUES ")) {
+    if (line.startsWith("INSERT INTO `creature` VALUES ")) {
+      const tuples = parseSqlValueTuples(
+        line.slice("INSERT INTO `creature` VALUES ".length)
+      );
+      for (const t of tuples) {
+        if (t.length < 10) continue;
+        const guid = Number(t[0]);
+        const entry = Number(t[1]);
+        const rMin = Number(t[8]);
+        const rMax = Number(t[9]);
+        if (Number.isInteger(guid) && guid > 0) {
+          if (Number.isFinite(rMin) && rMin > 0) {
+            creatureGuidRespawn.set(guid, {
+              min: Math.round(rMin),
+              max: Number.isFinite(rMax) && rMax >= rMin ? Math.round(rMax) : Math.round(rMin),
+            });
+          }
+          if (Number.isInteger(entry) && entry > 0) {
+            registerCreatureGuid(entry, guid);
+          }
+        }
+      }
+    } else if (line.startsWith("INSERT INTO `creature_spawn_entry` VALUES ")) {
+      const tuples = parseSqlValueTuples(
+        line.slice("INSERT INTO `creature_spawn_entry` VALUES ".length)
+      );
+      for (const t of tuples) {
+        if (t.length < 2) continue;
+        registerCreatureGuid(Number(t[1]), Number(t[0]));
+      }
+    } else if (line.startsWith("INSERT INTO `gameobject` VALUES ")) {
+      const tuples = parseSqlValueTuples(
+        line.slice("INSERT INTO `gameobject` VALUES ".length)
+      );
+      for (const t of tuples) {
+        if (t.length < 14) continue;
+        const guid = Number(t[0]);
+        const entry = Number(t[1]);
+        const rMin = Number(t[12]);
+        const rMax = Number(t[13]);
+        if (Number.isInteger(guid) && guid > 0) {
+          if (Number.isFinite(rMin) && rMin > 0) {
+            goGuidRespawn.set(guid, {
+              min: Math.round(rMin),
+              max:
+                Number.isFinite(rMax) && rMax >= rMin
+                  ? Math.round(rMax)
+                  : Math.round(rMin),
+            });
+          }
+          if (Number.isInteger(entry) && entry > 0) {
+            registerGoGuid(entry, guid);
+          }
+        }
+      }
+    } else if (line.startsWith("INSERT INTO `gameobject_spawn_entry` VALUES ")) {
+      const tuples = parseSqlValueTuples(
+        line.slice("INSERT INTO `gameobject_spawn_entry` VALUES ".length)
+      );
+      for (const t of tuples) {
+        if (t.length < 2) continue;
+        registerGoGuid(Number(t[1]), Number(t[0]));
+      }
+    } else if (line.startsWith("INSERT INTO `spawn_group` VALUES ")) {
+      const tuples = parseSqlValueTuples(
+        line.slice("INSERT INTO `spawn_group` VALUES ".length)
+      );
+      for (const t of tuples) {
+        if (t.length < 3) continue;
+        const id = Number(t[0]);
+        const type = Number(t[2]);
+        if (Number.isInteger(id) && (type === 0 || type === 1)) {
+          spawnGroupType.set(id, type);
+        }
+      }
+    } else if (line.startsWith("INSERT INTO `spawn_group_entry` VALUES ")) {
+      const tuples = parseSqlValueTuples(
+        line.slice("INSERT INTO `spawn_group_entry` VALUES ".length)
+      );
+      for (const t of tuples) {
+        if (t.length < 2) continue;
+        const id = Number(t[0]);
+        const entry = Number(t[1]);
+        if (!Number.isInteger(id) || !Number.isInteger(entry) || entry <= 0) continue;
+        let list = spawnGroupEntries.get(id);
+        if (!list) {
+          list = [];
+          spawnGroupEntries.set(id, list);
+        }
+        list.push(entry);
+      }
+    } else if (line.startsWith("INSERT INTO `spawn_group_spawn` VALUES ")) {
+      const tuples = parseSqlValueTuples(
+        line.slice("INSERT INTO `spawn_group_spawn` VALUES ".length)
+      );
+      for (const t of tuples) {
+        if (t.length < 2) continue;
+        const id = Number(t[0]);
+        const guid = Number(t[1]);
+        if (!Number.isInteger(id) || !Number.isInteger(guid) || guid <= 0) continue;
+        let list = spawnGroupSpawns.get(id);
+        if (!list) {
+          list = [];
+          spawnGroupSpawns.set(id, list);
+        }
+        list.push(guid);
+      }
+    } else if (line.startsWith("INSERT INTO `creature_loot_template` VALUES ")) {
       const tuples = parseSqlValueTuples(
         line.slice("INSERT INTO `creature_loot_template` VALUES ".length)
       );
@@ -409,6 +561,60 @@ export async function parseCmangosGzipDump(
         });
       }
     }
+  }
+
+  // Resolve CMaNGOS shared spawn groups (`spawn_group_entry` × `spawn_group_spawn`)
+  for (const [groupId, entries] of spawnGroupEntries.entries()) {
+    const type = spawnGroupType.get(groupId);
+    const guids = spawnGroupSpawns.get(groupId);
+    if (!guids || guids.length === 0) continue;
+    if (type === 0) {
+      for (const entry of entries) {
+        for (const guid of guids) registerCreatureGuid(entry, guid);
+      }
+    } else if (type === 1) {
+      for (const entry of entries) {
+        for (const guid of guids) registerGoGuid(entry, guid);
+      }
+    }
+  }
+
+  for (const [entry, guids] of creatureGuidsByEntry.entries()) {
+    let minSum = 0;
+    let maxSum = 0;
+    let timerCount = 0;
+    for (const g of guids) {
+      const timer = creatureGuidRespawn.get(g);
+      if (timer) {
+        minSum += timer.min;
+        maxSum += timer.max;
+        timerCount += 1;
+      }
+    }
+    result.creatureSpawns.set(entry, {
+      spawnCount: guids.size,
+      respawnSecsMin: timerCount > 0 ? Math.round(minSum / timerCount) : null,
+      respawnSecsMax: timerCount > 0 ? Math.round(maxSum / timerCount) : null,
+    });
+  }
+
+  for (const [entry, guids] of goGuidsByEntry.entries()) {
+    let minSum = 0;
+    let maxSum = 0;
+    let timerCount = 0;
+    for (const g of guids) {
+      const timer = goGuidRespawn.get(g);
+      if (timer) {
+        minSum += timer.min;
+        maxSum += timer.max;
+        timerCount += 1;
+      }
+    }
+    result.worldObjectSpawns.set(entry, {
+      spawnCount: guids.size,
+      respawnSecsMin: timerCount > 0 ? Math.round(minSum / timerCount) : null,
+      respawnSecsMax: timerCount > 0 ? Math.round(maxSum / timerCount) : null,
+    });
   }
 
   return result;

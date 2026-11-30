@@ -28,6 +28,11 @@ const querySchema = z.object({
   minEgphCopper: z.coerce.number().optional(),
   confidence: z.string().optional(),
   excludeClassifications: z.string().optional(),
+  minSpawns: z.coerce.number().int().min(1).optional(),
+  capKphBySpawns: z
+    .enum(["true", "false", "1", "0"])
+    .optional()
+    .transform((v) => v === "true" || v === "1"),
   search: z.string().optional(),
   sortBy: z
     .enum([
@@ -38,6 +43,7 @@ const querySchema = z.object({
       "drop_rate",
       "liquidity",
       "price_trend",
+      "spawns",
     ])
     .default("egph_adjusted"),
   limit: z.coerce.number().int().min(1).max(200).default(50),
@@ -111,6 +117,8 @@ export async function GET(request: NextRequest) {
       minEgphCopper: p.minEgphCopper,
       allowedConfidenceTiers,
       excludeClassifications,
+      minSpawns: p.minSpawns,
+      capKphBySpawns: p.capKphBySpawns,
       search: p.search,
       sortBy: p.sortBy,
       limit: p.limit,

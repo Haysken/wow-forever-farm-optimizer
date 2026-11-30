@@ -1,4 +1,36 @@
+import type { SpawnDensityTier } from "@/domain/profitability/spawn-density";
 import type { ConfidenceTier, DataStatus, MarketFaction } from "@/providers/types";
+
+export const SPAWN_DENSITY_BADGE: Record<
+  SpawnDensityTier,
+  { label: string; className: string; tooltip: string }
+> = {
+  abundant: {
+    label: "Abundant",
+    className: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
+    tooltip: ">= 25 Classic 1.12 spawn points (high farming density)",
+  },
+  moderate: {
+    label: "Moderate",
+    className: "border-sky-500/40 bg-sky-500/15 text-sky-300",
+    tooltip: "8–24 Classic 1.12 spawn points (solid farm loop)",
+  },
+  scarce: {
+    label: "Scarce",
+    className: "border-amber-500/40 bg-amber-500/15 text-amber-300",
+    tooltip: "3–7 Classic 1.12 spawn points (limited spawns / respawn bottlenecks)",
+  },
+  very_rare: {
+    label: "Very Rare",
+    className: "border-red-500/40 bg-red-500/15 text-red-300",
+    tooltip: "1–2 Classic 1.12 spawn points (rare or boss; cannot sustain high KPH)",
+  },
+  unknown: {
+    label: "Unknown",
+    className: "border-zinc-700 bg-zinc-800/60 text-zinc-400",
+    tooltip: "Spawn count unavailable in Classic 1.12 open-world spawn table",
+  },
+};
 
 export const WOW_RARITY_META: Record<
   number,

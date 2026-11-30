@@ -23,7 +23,12 @@ import {
   type SortDirection,
 } from "@/domain/profitability/loot-sort";
 import {
+  formatRespawnDuration,
+  type SpawnCapacityInfo,
+} from "@/domain/profitability/spawn-density";
+import {
   CONFIDENCE_BADGE,
+  SPAWN_DENSITY_BADGE,
   factionBadgeClass,
   formatCopperFull,
   formatCopperShort,
@@ -48,6 +53,7 @@ interface CreatureDetailResponse {
     rawCoinMaxCopper: number | null;
     rawCoinSource: string | null;
   };
+  spawnInfo?: SpawnCapacityInfo;
   market: {
     id: string;
     region: string;
@@ -360,6 +366,30 @@ export function CreatureDetailClient({
                 </span>
               </>
             )}
+            {data.spawnInfo && data.spawnInfo.spawnCount !== null && (() => {
+              const density = SPAWN_DENSITY_BADGE[data.spawnInfo.densityTier];
+              return (
+                <>
+                  <span>·</span>
+                  <span
+                    title={`${density.tooltip}${data.spawnInfo.maxKillsPerHour !== null ? ` · Max theoretical capacity: ~${data.spawnInfo.maxKillsPerHour} kills/hr` : ""}`}
+                    className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${density.className}`}
+                  >
+                    <span>
+                      {data.spawnInfo.spawnCount.toLocaleString()} spawns
+                    </span>
+                    {data.spawnInfo.avgRespawnSecs !== null && (
+                      <span className="opacity-80">
+                        · {formatRespawnDuration(data.spawnInfo.avgRespawnSecs)} respawn
+                      </span>
+                    )}
+                    <span className="text-[10px] uppercase opacity-75">
+                      ({density.label})
+                    </span>
+                  </span>
+                </>
+              );
+            })()}
           </div>
         </div>
 
@@ -596,6 +626,36 @@ export function CreatureDetailClient({
               <ExternalLink className="h-3 w-3" />
             </a>
           </div>
+          {data.spawnInfo && data.spawnInfo.spawnCount !== null && (
+            <div className="mt-2.5 grid grid-cols-3 gap-2 rounded border border-zinc-800 bg-[#0d1016] p-2.5 text-center">
+              <div>
+                <div className="text-[10px] uppercase text-zinc-500">
+                  World Spawns
+                </div>
+                <div className="mt-0.5 font-mono text-sm font-bold text-amber-200">
+                  {data.spawnInfo.spawnCount.toLocaleString()}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-zinc-500">
+                  Respawn
+                </div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-zinc-200">
+                  {formatRespawnDuration(data.spawnInfo.avgRespawnSecs)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-zinc-500">
+                  Max KPH Cap
+                </div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-sky-300">
+                  {data.spawnInfo.maxKillsPerHour !== null
+                    ? `${data.spawnInfo.maxKillsPerHour}/hr`
+                    : "—"}
+                </div>
+              </div>
+            </div>
+          )}
           {spawns.length === 0 ? (
             <p className="mt-2 text-xs text-zinc-500">
               No spawn coordinates synced for this creature yet. Zone:{" "}

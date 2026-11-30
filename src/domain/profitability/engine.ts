@@ -143,11 +143,11 @@ export function calculateCreatureProfitability(
     const hasProvenGrayAhDemand =
       hasActiveAhMarket && (item.estimatedSoldPerDay ?? 0) >= 1;
 
-    // Soulbound quest drops are valued at 0c; however, tradeable quest-class items
-    // actively traded on the AH (e.g. Scorpok Pincer, Blasted Boar Lung, Core of Elements)
-    // are legitimately monetizable farm drops.
-    const isUnsellable =
-      item.bindType === "quest" || (item.isQuestOnly && !hasActiveAhMarket);
+    // Quest-conditional drops (ChanceOrQuestChance < 0, e.g. Evoroot, Twilight Lexicon)
+    // and soulbound quest items (bindType === "quest") are NOT freely farmable -> valued at 0c.
+    // Freely dropping tradeable Quest-class items (e.g. Scorpok Pincer, Vulture Gizzard,
+    // Nostro's Compendium, Pristine Black Diamond) have isQuestOnly=false and bindType="none".
+    const isUnsellable = item.isQuestOnly || item.bindType === "quest";
     // Poor (gray) items route to vendor unless they have proven active AH demand
     // (e.g. Darkmoon Faire turn-in grays); even then, AH must beat vendor net of fee & liquidity.
     const isVendorOnly =

@@ -10,9 +10,14 @@ import {
   ShieldCheck,
   SlidersHorizontal,
 } from "lucide-react";
+import {
+  formatRespawnDuration,
+  type SpawnCapacityInfo,
+} from "@/domain/profitability/spawn-density";
 import { FARMING_SPEED_PRESETS } from "@/domain/profitability/types";
 import {
   CONFIDENCE_BADGE,
+  SPAWN_DENSITY_BADGE,
   factionBadgeClass,
   formatCopperFull,
   formatCopperShort,
@@ -41,6 +46,8 @@ interface RankingRow {
   creatureType: string | null;
   classification: string;
   zoneName: string | null;
+  spawnInfo?: SpawnCapacityInfo;
+  effectiveKph?: number;
   bestDropTrend7dPct: number | null;
   activeCategory?: string | null;
   categoryEgphAdjustedCopper?: number | null;
@@ -76,6 +83,8 @@ interface WorldObjectRow {
   objectId: number;
   objectName: string;
   objectKind: string;
+  spawnInfo?: SpawnCapacityInfo;
+  effectiveNodesPerHour?: number;
   profitability: {
     egphLiquidityAdjustedCopper: number;
     egphGrossEvCopper: number;
@@ -126,6 +135,8 @@ export function DashboardClient() {
   const [minEgphGold, setMinEgphGold] = useState("");
   const [foreverObservedOnly, setForeverObservedOnly] = useState(false);
   const [excludedClassifications, setExcludedClassifications] = useState<string[]>([]);
+  const [minSpawns, setMinSpawns] = useState("");
+  const [capKphBySpawns, setCapKphBySpawns] = useState(false);
   const [sortBy, setSortBy] = useState<string>("egph_adjusted");
 
   const toggleClassification = (cls: string) => {
@@ -248,6 +259,8 @@ export function DashboardClient() {
     if (excludedClassifications.length > 0) {
       params.set("excludeClassifications", excludedClassifications.join(","));
     }
+    if (minSpawns) params.set("minSpawns", minSpawns);
+    if (capKphBySpawns) params.set("capKphBySpawns", "true");
     params.set("sortBy", sortBy);
     params.set("limit", "100");
 
@@ -267,6 +280,15 @@ export function DashboardClient() {
           }
         }
         if (objectKind) objParams.set("objectKind", objectKind);
+        if (minSpawns) objParams.set("minSpawns", minSpawns);
+        if (capKphBySpawns) objParams.set("capKphBySpawns", "true");
+        if (
+          sortBy === "spawns" ||
+          sortBy === "egph_gross" ||
+          sortBy === "egph_adjusted"
+        ) {
+          objParams.set("sortBy", sortBy);
+        }
         if (search.trim()) objParams.set("search", search.trim());
         objParams.set("limit", "100");
 
@@ -311,6 +333,8 @@ export function DashboardClient() {
     minEgphGold,
     foreverObservedOnly,
     excludedClassifications,
+    minSpawns,
+    capKphBySpawns,
     sortBy,
   ]);
 
@@ -545,6 +569,19 @@ export function DashboardClient() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            <label
+              title="Caps each creature/object's kills or harvests per hour to its Classic 1.12 spawn capacity (spawns × 3600 / respawn_secs), preventing 1-spawn rares from assuming 60/hr"
+              className="flex cursor-pointer items-center gap-2 rounded-md border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-xs text-sky-200"
+            >
+              <input
+                type="checkbox"
+                checked={capKphBySpawns}
+                onChange={(e) => setCapKphBySpawns(e.target.checked)}
+                className="accent-sky-400"
+              />
+              <span>Cap KPH by Spawns</span>
+            </label>
+
             <label className="flex cursor-pointer items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-200">
               <input
                 type="checkbox"
@@ -568,6 +605,7 @@ export function DashboardClient() {
                 </option>
                 <option value="egph_gross">Sort: Gross EV Gold/Hr</option>
                 <option value="egpk">Sort: Expected Gold/Kill</option>
+                <option value="spawns">Sort: Most Spawns (Density)</option>
                 <option value="best_item_value">Sort: Highest Item Value</option>
                 <option value="drop_rate">Sort: Highest Drop Rate</option>
                 <option value="liquidity">Sort: Best Liquidity</option>
@@ -740,6 +778,15 @@ export function DashboardClient() {
             )}
             <input
               type="number"
+              min={0}
+              placeholder="Min Spawns"
+              title="Filter out scarce creatures/objects with fewer than N Classic 1.12 spawn points"
+              value={minSpawns}
+              onChange={(e) => setMinSpawns(e.target.value)}
+              className="w-28 rounded border border-zinc-800 bg-[#0d1016] px-2 py-1 text-xs text-zinc-100 placeholder:text-zinc-500"
+            />
+            <input
+              type="number"
               placeholder="Min Item Price (g)"
               value={minPriceGold}
               onChange={(e) => setMinPriceGold(e.target.value)}
@@ -777,6 +824,7 @@ export function DashboardClient() {
                   <th className="px-3 py-2.5">Rank</th>
                   <th className="px-3 py-2.5">World Object / Node</th>
                   <th className="px-3 py-2.5">Type</th>
+                  <th className="px-3 py-2.5 text-right">Spawns</th>
                   <th className="px-3 py-2.5">Best Drop</th>
                   <th className="px-3 py-2.5 text-right">Drop Rate</th>
                   <th className="px-3 py-2.5 text-right">Market Price</th>
@@ -790,7 +838,7 @@ export function DashboardClient() {
                 {loading && objectRows.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={10}
+                      colSpan={11}
                       className="px-4 py-12 text-center text-zinc-500"
                     >
                       Calculating live World Object &amp; Clam profitability...
@@ -799,7 +847,7 @@ export function DashboardClient() {
                 ) : objectRows.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={10}
+                      colSpan={11}
                       className="px-4 py-12 text-center text-zinc-500"
                     >
                       No world objects match the current search or type filter.
@@ -811,6 +859,12 @@ export function DashboardClient() {
                     const rarity = best ? getRarityMeta(best.quality) : null;
                     const conf =
                       CONFIDENCE_BADGE[row.profitability.overallConfidence];
+                    const sp = row.spawnInfo;
+                    const density = SPAWN_DENSITY_BADGE[sp?.densityTier ?? "unknown"];
+                    const isCapped =
+                      capKphBySpawns &&
+                      row.effectiveNodesPerHour !== undefined &&
+                      row.effectiveNodesPerHour < killsPerHour - 0.05;
                     return (
                       <tr
                         key={row.objectId}
@@ -837,6 +891,24 @@ export function DashboardClient() {
                             {row.objectKind}
                           </span>
                         </td>
+                        <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                          {sp && sp.spawnCount !== null ? (
+                            <div
+                              title={`${density.tooltip}${sp.maxKillsPerHour !== null ? ` · Max ~${sp.maxKillsPerHour} nodes/hr` : ""}`}
+                            >
+                              <span
+                                className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${density.className}`}
+                              >
+                                {sp.spawnCount.toLocaleString()}
+                              </span>
+                              <div className="mt-0.5 font-mono text-[10px] text-zinc-500">
+                                {formatRespawnDuration(sp.avgRespawnSecs)}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-zinc-600">—</span>
+                          )}
+                        </td>
                         <td className="px-3 py-2.5">
                           {best ? (
                             <Link
@@ -861,8 +933,15 @@ export function DashboardClient() {
                           )}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono font-bold text-amber-300">
-                          {formatCopperFull(
-                            row.profitability.egphLiquidityAdjustedCopper
+                          <div>
+                            {formatCopperFull(
+                              row.profitability.egphLiquidityAdjustedCopper
+                            )}
+                          </div>
+                          {isCapped && (
+                            <div className="text-[10px] font-normal text-sky-300">
+                              capped @ {row.effectiveNodesPerHour!.toFixed(1)}/hr
+                            </div>
                           )}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono text-zinc-400">
@@ -894,6 +973,7 @@ export function DashboardClient() {
                 <th className="px-3 py-2.5">Creature</th>
                 <th className="px-3 py-2.5">Level</th>
                 <th className="px-3 py-2.5">Zone</th>
+                <th className="px-3 py-2.5 text-right">Spawns</th>
                 <th className="px-3 py-2.5">
                   {itemCategory ? `Best ${itemCategory} Drop` : "Best Drop"}
                 </th>
@@ -912,7 +992,7 @@ export function DashboardClient() {
               {loading && rows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={12}
+                    colSpan={13}
                     className="px-4 py-12 text-center text-zinc-500"
                   >
                     Calculating live farm profitability across creature loot
@@ -922,12 +1002,12 @@ export function DashboardClient() {
               ) : rows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={12}
+                    colSpan={13}
                     className="px-4 py-12 text-center text-zinc-500"
                   >
                     No creatures match the selected filters. Try disabling
                     &quot;Forever Verified / Observed Only&quot; or widening
-                    level/price filters.
+                    level/price/spawn filters.
                   </td>
                 </tr>
               ) : (
@@ -936,6 +1016,12 @@ export function DashboardClient() {
                   const rarity = best ? getRarityMeta(best.quality) : null;
                   const conf =
                     CONFIDENCE_BADGE[row.profitability.overallConfidence];
+                  const sp = row.spawnInfo;
+                  const density = SPAWN_DENSITY_BADGE[sp?.densityTier ?? "unknown"];
+                  const isCapped =
+                    capKphBySpawns &&
+                    row.effectiveKph !== undefined &&
+                    row.effectiveKph < killsPerHour - 0.05;
                   const levelStr =
                     row.minLevel && row.maxLevel && row.minLevel !== row.maxLevel
                       ? `${row.minLevel}–${row.maxLevel}`
@@ -969,6 +1055,24 @@ export function DashboardClient() {
                       </td>
                       <td className="px-3 py-2.5 text-zinc-300">
                         {row.zoneName ?? "—"}
+                      </td>
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        {sp && sp.spawnCount !== null ? (
+                          <div
+                            title={`${density.label} (${density.tooltip})${sp.maxKillsPerHour !== null ? ` · Max ~${sp.maxKillsPerHour} kills/hr` : ""}`}
+                          >
+                            <span
+                              className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${density.className}`}
+                            >
+                              {sp.spawnCount.toLocaleString()}
+                            </span>
+                            <div className="mt-0.5 font-mono text-[10px] text-zinc-500">
+                              {formatRespawnDuration(sp.avgRespawnSecs)}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-zinc-600">—</span>
+                        )}
                       </td>
                       <td className="px-3 py-2.5">
                         {best ? (
@@ -1040,9 +1144,16 @@ export function DashboardClient() {
                             </div>
                           </div>
                         ) : (
-                          formatCopperFull(
-                            row.profitability.egphLiquidityAdjustedCopper
-                          )
+                          <div>
+                            {formatCopperFull(
+                              row.profitability.egphLiquidityAdjustedCopper
+                            )}
+                          </div>
+                        )}
+                        {isCapped && (
+                          <div className="text-[10px] font-normal text-sky-300">
+                            capped @ {row.effectiveKph!.toFixed(1)}/hr
+                          </div>
                         )}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono text-zinc-400">

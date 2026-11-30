@@ -194,6 +194,9 @@ export const creatures = pgTable(
     rawCoinMinCopper: bigint("raw_coin_min_copper", { mode: "number" }),
     rawCoinMaxCopper: bigint("raw_coin_max_copper", { mode: "number" }),
     rawCoinSource: text("raw_coin_source"),
+    spawnCount: integer("spawn_count"),
+    respawnSecsMin: integer("respawn_secs_min"),
+    respawnSecsMax: integer("respawn_secs_max"),
     source: text("source").notNull(),
     clientBuild: text("client_build"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
@@ -354,6 +357,9 @@ export const worldObjects = pgTable(
     id: integer("id").primaryKey(),
     name: text("name").notNull(),
     objectKind: text("object_kind").notNull().default("object"), // clam | herb | vein | chest | object
+    spawnCount: integer("spawn_count"),
+    respawnSecsMin: integer("respawn_secs_min"),
+    respawnSecsMax: integer("respawn_secs_max"),
     source: text("source").notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
