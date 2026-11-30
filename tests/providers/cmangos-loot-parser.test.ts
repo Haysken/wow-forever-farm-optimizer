@@ -113,4 +113,38 @@ describe("cmangos-loot-parser", () => {
       respawnSecsMax: 600,
     });
   });
+
+  it("isolates multi-group Junkbox reference subgroups so 0.1% epic weapons never inherit 100% poison-mat odds", () => {
+    const refs = new Map<number, CmangosLootRow[]>([
+      [
+        16885,
+        [
+          // Group 4: 4 common poison mats (100% / 4 = 25% each)
+          { entry: 16885, item: 2928, chanceOrQuestChance: 0, groupId: 4, mincountOrRef: 2, maxcount: 5 },
+          { entry: 16885, item: 2930, chanceOrQuestChance: 0, groupId: 4, mincountOrRef: 2, maxcount: 5 },
+          { entry: 16885, item: 8923, chanceOrQuestChance: 0, groupId: 4, mincountOrRef: 2, maxcount: 5 },
+          { entry: 16885, item: 5173, chanceOrQuestChance: 0, groupId: 4, mincountOrRef: 2, maxcount: 5 },
+          // Group 1: 3 epic weapons (0.1% / 3 = 0.0333% each)
+          { entry: 16885, item: 14555, chanceOrQuestChance: 0, groupId: 1, mincountOrRef: 1, maxcount: 1 },
+          { entry: 16885, item: 2163, chanceOrQuestChance: 0, groupId: 1, mincountOrRef: 1, maxcount: 1 },
+          { entry: 16885, item: 1728, chanceOrQuestChance: 0, groupId: 1, mincountOrRef: 1, maxcount: 1 },
+        ],
+      ],
+    ]);
+
+    const heavyJunkboxRows: CmangosLootRow[] = [
+      { entry: 16885, item: 4, chanceOrQuestChance: 100, groupId: 4, mincountOrRef: -16885, maxcount: 1 },
+      { entry: 16885, item: 1, chanceOrQuestChance: 0.1, groupId: 1, mincountOrRef: -16885, maxcount: 1 },
+    ];
+
+    const resolved = resolveCmangosLootEntry(heavyJunkboxRows, refs, {
+      maxReferenceSize: 65,
+      minEffectiveRate: 0.0001,
+    });
+    const byId = new Map(resolved.map((r) => [r.itemId, r]));
+
+    expect(byId.get(2928)?.dropRate).toBeCloseTo(0.25, 6);
+    expect(byId.get(1728)?.dropRate).toBeCloseTo(0.001 / 3, 6);
+    expect(byId.get(14555)?.dropRate).toBeCloseTo(0.001 / 3, 6);
+  });
 });

@@ -163,7 +163,12 @@ export async function loadCreatureProfitInput(
         eq(schema.itemSalesEstimates.marketId, marketId)
       )
     )
-    .where(eq(schema.creatureLootResolved.creatureId, creatureId));
+    .where(
+      and(
+        eq(schema.creatureLootResolved.creatureId, creatureId),
+        eq(schema.creatureLootResolved.lootMethod, "kill")
+      )
+    );
 
   const baseLoot: LootDropInput[] = rows.map((r) => ({
     itemId: r.item.id,
@@ -312,7 +317,12 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
           eq(schema.itemSalesEstimates.marketId, options.marketId)
         )
       )
-      .where(inArray(schema.creatureLootResolved.confidenceTier, allowedTiers));
+      .where(
+        and(
+          inArray(schema.creatureLootResolved.confidenceTier, allowedTiers),
+          eq(schema.creatureLootResolved.lootMethod, "kill")
+        )
+      );
 
     const byCreature = new Map<
       number,

@@ -98,6 +98,12 @@ export const items = pgTable(
     vendorBuyCopper: bigint("vendor_buy_copper", { mode: "number" })
       .notNull()
       .default(0),
+    containerMoneyMinCopper: bigint("container_money_min_copper", {
+      mode: "number",
+    }),
+    containerMoneyMaxCopper: bigint("container_money_max_copper", {
+      mode: "number",
+    }),
     maxStack: integer("max_stack").notNull().default(1),
     isCommodity: boolean("is_commodity").notNull().default(false),
     iconId: integer("icon_id"),
