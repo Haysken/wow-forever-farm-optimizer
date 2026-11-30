@@ -61,6 +61,7 @@ export async function loadContainerLootForMarket(
       containerItemId: r.cl.containerItemId,
       containedItemId: r.item.id,
       containedItemName: r.item.name,
+      itemClass: r.item.itemClass,
       quality: r.item.quality,
       bindType: r.item.bindType,
       vendorSellCopper: r.item.vendorSellCopper,

@@ -262,6 +262,7 @@ export function calculateCreatureProfitability(
       variantCountForBase: item.variantCountForBase ?? null,
       variantPriceNote: item.variantPriceNote ?? null,
       itemName: item.itemName,
+      itemClass: item.itemClass ?? null,
       quality: item.quality,
       lootMethod: item.lootMethod,
       liquidationChannel: channel,

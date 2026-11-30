@@ -42,6 +42,9 @@ interface RankingRow {
   classification: string;
   zoneName: string | null;
   bestDropTrend7dPct: number | null;
+  activeCategory?: string | null;
+  categoryEgphAdjustedCopper?: number | null;
+  categoryEgphGrossCopper?: number | null;
   profitability: {
     egphLiquidityAdjustedCopper: number;
     egphGrossEvCopper: number;
@@ -122,7 +125,29 @@ export function DashboardClient() {
   const [minPriceGold, setMinPriceGold] = useState("");
   const [minEgphGold, setMinEgphGold] = useState("");
   const [foreverObservedOnly, setForeverObservedOnly] = useState(false);
+  const [excludedClassifications, setExcludedClassifications] = useState<string[]>([]);
   const [sortBy, setSortBy] = useState<string>("egph_adjusted");
+
+  const toggleClassification = (cls: string) => {
+    setExcludedClassifications((prev) =>
+      prev.includes(cls) ? prev.filter((c) => c !== cls) : [...prev, cls]
+    );
+  };
+
+  const isSoloNormalOnly =
+    excludedClassifications.includes("elite") &&
+    excludedClassifications.includes("rare") &&
+    excludedClassifications.includes("rareelite") &&
+    excludedClassifications.includes("boss") &&
+    !excludedClassifications.includes("normal");
+
+  const toggleSoloNormalOnly = () => {
+    if (isSoloNormalOnly) {
+      setExcludedClassifications([]);
+    } else {
+      setExcludedClassifications(["elite", "rare", "rareelite", "boss"]);
+    }
+  };
 
   // Data state
   const [farmMode, setFarmMode] = useState<"creatures" | "objects">("creatures");
@@ -220,6 +245,9 @@ export function DashboardClient() {
         ? "VERIFIED,OBSERVED"
         : "VERIFIED,OBSERVED,ESTIMATED"
     );
+    if (excludedClassifications.length > 0) {
+      params.set("excludeClassifications", excludedClassifications.join(","));
+    }
     params.set("sortBy", sortBy);
     params.set("limit", "100");
 
@@ -282,6 +310,7 @@ export function DashboardClient() {
     minPriceGold,
     minEgphGold,
     foreverObservedOnly,
+    excludedClassifications,
     sortBy,
   ]);
 
@@ -598,9 +627,12 @@ export function DashboardClient() {
             <option value="">Any Category</option>
             <option value="Trade Goods">Trade Goods</option>
             <option value="Consumable">Consumable</option>
+            <option value="Recipe">Recipe</option>
             <option value="Weapon">Weapon</option>
             <option value="Armor">Armor</option>
-            <option value="Recipe">Recipe</option>
+            <option value="Quest">Quest (Tradeable)</option>
+            <option value="Miscellaneous">Miscellaneous</option>
+            <option value="Container">Container</option>
           </select>
           <input
             type="number"
@@ -617,6 +649,62 @@ export function DashboardClient() {
             className="rounded border border-zinc-800 bg-[#0d1016] px-2 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
           />
         </div>
+
+        {/* Creature Classification Selector (disable Rare, Elite, Rare Elite, Boss) */}
+        {farmMode === "creatures" && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 pt-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-[11px] font-medium text-zinc-400">
+                Creature Types:
+              </span>
+              {(
+                [
+                  { id: "normal", label: "Normal" },
+                  { id: "elite", label: "Elite" },
+                  { id: "rare", label: "Rare" },
+                  { id: "rareelite", label: "Rare Elite" },
+                  { id: "boss", label: "Boss" },
+                ] as const
+              ).map(({ id, label }) => {
+                const enabled = !excludedClassifications.includes(id);
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => toggleClassification(id)}
+                    title={
+                      enabled
+                        ? `Showing ${label} creatures — click to disable`
+                        : `${label} creatures hidden — click to enable`
+                    }
+                    className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      enabled
+                        ? "border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                        : "border-zinc-800 bg-[#0d1016] text-zinc-500 line-through hover:border-zinc-700 hover:text-zinc-300"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={toggleSoloNormalOnly}
+              className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                isSoloNormalOnly
+                  ? "border-sky-400/60 bg-sky-500/20 text-sky-200"
+                  : "border-zinc-700 bg-[#0d1016] text-zinc-300 hover:border-sky-500/40 hover:text-sky-200"
+              }`}
+            >
+              {isSoloNormalOnly
+                ? "Solo Normal Only (Active — Reset All)"
+                : "Hide Rare / Elite / Rare Elite / Boss"}
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
           <span>
             {farmMode === "objects" ? (
@@ -806,12 +894,16 @@ export function DashboardClient() {
                 <th className="px-3 py-2.5">Creature</th>
                 <th className="px-3 py-2.5">Level</th>
                 <th className="px-3 py-2.5">Zone</th>
-                <th className="px-3 py-2.5">Best Drop</th>
+                <th className="px-3 py-2.5">
+                  {itemCategory ? `Best ${itemCategory} Drop` : "Best Drop"}
+                </th>
                 <th className="px-3 py-2.5 text-right">Drop Rate</th>
                 <th className="px-3 py-2.5 text-right">Market Price</th>
                 <th className="px-3 py-2.5 text-right">Liquidity</th>
                 <th className="px-3 py-2.5 text-right">Gold / Kill</th>
-                <th className="px-3 py-2.5 text-right">Gold / Hour (Adj)</th>
+                <th className="px-3 py-2.5 text-right">
+                  {itemCategory ? `${itemCategory} Gold / Hr` : "Gold / Hour (Adj)"}
+                </th>
                 <th className="px-3 py-2.5 text-right">Gross EV / Hr</th>
                 <th className="px-3 py-2.5">Confidence</th>
               </tr>
@@ -934,8 +1026,23 @@ export function DashboardClient() {
                         )}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono font-bold text-amber-300">
-                        {formatCopperFull(
-                          row.profitability.egphLiquidityAdjustedCopper
+                        {row.categoryEgphAdjustedCopper !== null &&
+                        row.categoryEgphAdjustedCopper !== undefined ? (
+                          <div>
+                            <div>
+                              {formatCopperFull(row.categoryEgphAdjustedCopper)}
+                            </div>
+                            <div className="text-[10px] font-normal text-zinc-500">
+                              Total:{" "}
+                              {formatCopperShort(
+                                row.profitability.egphLiquidityAdjustedCopper
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          formatCopperFull(
+                            row.profitability.egphLiquidityAdjustedCopper
+                          )
                         )}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono text-zinc-400">

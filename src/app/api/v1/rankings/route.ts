@@ -27,6 +27,7 @@ const querySchema = z.object({
   minItemPriceCopper: z.coerce.number().min(0).optional(),
   minEgphCopper: z.coerce.number().optional(),
   confidence: z.string().optional(),
+  excludeClassifications: z.string().optional(),
   search: z.string().optional(),
   sortBy: z
     .enum([
@@ -75,6 +76,13 @@ export async function GET(request: NextRequest) {
         .filter((t) => VALID_TIERS.has(t))
     : undefined;
 
+  const excludeClassifications = p.excludeClassifications
+    ? p.excludeClassifications
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    : undefined;
+
   try {
     const cacheKey = request.nextUrl.searchParams.toString();
     const cached = rankingsCache.get(cacheKey);
@@ -102,6 +110,7 @@ export async function GET(request: NextRequest) {
       minItemPriceCopper: p.minItemPriceCopper,
       minEgphCopper: p.minEgphCopper,
       allowedConfidenceTiers,
+      excludeClassifications,
       search: p.search,
       sortBy: p.sortBy,
       limit: p.limit,
