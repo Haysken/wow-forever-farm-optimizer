@@ -136,8 +136,22 @@ export function calculateCreatureProfitability(
       timeHorizonDays,
     });
 
-    const isUnsellable = item.isQuestOnly || item.bindType === "quest";
-    const isVendorOnly = item.bindType === "bop" || item.quality === 0;
+    const hasActiveAhMarket =
+      item.priceStatus === "ACTUAL" &&
+      (item.clearingPriceCopper ?? item.lowestBuyoutCopper ?? 0) > 0 &&
+      item.availableQty > 0;
+    const hasProvenGrayAhDemand =
+      hasActiveAhMarket && (item.estimatedSoldPerDay ?? 0) >= 1;
+
+    // Soulbound quest drops are valued at 0c; however, tradeable quest-class items
+    // actively traded on the AH (e.g. Scorpok Pincer, Blasted Boar Lung, Core of Elements)
+    // are legitimately monetizable farm drops.
+    const isUnsellable =
+      item.bindType === "quest" || (item.isQuestOnly && !hasActiveAhMarket);
+    // Poor (gray) items route to vendor unless they have proven active AH demand
+    // (e.g. Darkmoon Faire turn-in grays); even then, AH must beat vendor net of fee & liquidity.
+    const isVendorOnly =
+      item.bindType === "bop" || (item.quality === 0 && !hasProvenGrayAhDemand);
     const ahUnitPrice =
       !isUnsellable && !isVendorOnly
         ? selectAuctionUnitPriceCopper(item, priceBasis)

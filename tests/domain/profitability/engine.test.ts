@@ -63,7 +63,7 @@ describe("calculateCreatureProfitability (Core EGPH Engine)", () => {
           clearingPriceCopper: 100,
           vendorSellCopper: 13,
         }),
-        // Item 2 (Poor/Gray -> Vendor): P=0.2, Q=1, vendor=200c, C=0, S=1 -> EV/kill = 40c
+        // Item 2 (Poor/Gray junk with no proven AH sales -> Vendor): P=0.2, Q=1, vendor=200c, C=0, S=1 -> EV/kill = 40c
         makeLoot({
           itemId: 752,
           itemName: "Red Burlap Bandana",
@@ -71,7 +71,9 @@ describe("calculateCreatureProfitability (Core EGPH Engine)", () => {
           vendorSellCopper: 200,
           dropRate: 0.2,
           avgQty: 1,
-          clearingPriceCopper: 5000, // ignored for gray junk
+          clearingPriceCopper: 5000, // ignored for gray junk without proven AH sales
+          estimatedSoldPerDay: null,
+          salesDataStatus: "MISSING",
         }),
         // Item 3 (Quest -> 0c): ignored
         makeLoot({
@@ -223,6 +225,71 @@ describe("calculateCreatureProfitability (Core EGPH Engine)", () => {
     expect(res.unknownLiquiditySharePct).toBe(100);
     expect(res.items[0]?.liquidity.status).toBe("UNKNOWN");
     expect(res.items[0]?.liquidity.sellingProbability).toBeNull();
+  });
+
+  it("values tradeable quest-class items (e.g. Scorpok Pincer) and high-demand gray items on AH while keeping soulbound quest items at 0c", () => {
+    const creature: CreatureProfitInput = {
+      creatureId: 5988,
+      creatureName: "Scorpok Stinger",
+      rawCoinMinCopper: 0,
+      rawCoinMaxCopper: 0,
+      rawCoinSource: null,
+      loot: [
+        // Tradeable Quest-class drop with real live AH market
+        makeLoot({
+          itemId: 8393,
+          itemName: "Scorpok Pincer",
+          quality: 1,
+          bindType: "none",
+          isQuestOnly: true,
+          vendorSellCopper: 0,
+          dropRate: 0.4,
+          clearingPriceCopper: 6_500,
+          availableQty: 1_000,
+          estimatedSoldPerDay: 2_500,
+        }),
+        // High-demand tradeable gray item (e.g. Darkmoon turn-in) beating vendor floor
+        makeLoot({
+          itemId: 5134,
+          itemName: "Small Furry Paw",
+          quality: 0,
+          bindType: "none",
+          vendorSellCopper: 100,
+          dropRate: 0.5,
+          clearingPriceCopper: 2_000,
+          availableQty: 200,
+          estimatedSoldPerDay: 80,
+        }),
+        // Soulbound quest drop -> always 0c
+        makeLoot({
+          itemId: 9999,
+          itemName: "Soulbound Quest Proof",
+          quality: 1,
+          bindType: "quest",
+          isQuestOnly: true,
+          vendorSellCopper: 0,
+          dropRate: 1.0,
+          clearingPriceCopper: 50_000,
+          availableQty: 10,
+          estimatedSoldPerDay: 5,
+        }),
+      ],
+    };
+
+    const res = calculateCreatureProfitability(creature, {
+      killsPerHour: 60,
+      marketFaction: "alliance",
+    });
+
+    const pincer = res.items.find((i) => i.itemId === 8393);
+    const gray = res.items.find((i) => i.itemId === 5134);
+    const soulbound = res.items.find((i) => i.itemId === 9999);
+
+    expect(pincer?.liquidationChannel).toBe("auction_house");
+    expect(pincer?.expectedGrossEvPerKillCopper).toBeCloseTo(0.4 * 6_500 * 0.95, 2);
+    expect(gray?.liquidationChannel).toBe("auction_house");
+    expect(soulbound?.liquidationChannel).toBe("none");
+    expect(soulbound?.expectedGrossEvPerKillCopper).toBe(0);
   });
 
   it("throws on invalid killsPerHour <= 0 or commissionRate out of bounds", () => {

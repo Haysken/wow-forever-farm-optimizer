@@ -1,9 +1,11 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb, schema } from "@/db";
+import { loadContainerLootForMarket } from "@/db/container-and-objects-service";
 import {
   loadAggregatedVariantsByItemIds,
   loadRegionUnifiedBasePrices,
 } from "@/db/variant-service";
+import { expandContainerLootDrops } from "@/domain/market/container-loot";
 import { expandLootDropsWithVariants } from "@/domain/market/variant-pricing";
 import {
   calculateCreatureProfitability,
@@ -13,7 +15,29 @@ import {
   type LootDropInput,
   type ProfitabilityParams,
 } from "@/domain/profitability";
+import { TtlCache } from "@/lib/cache";
 import type { ConfidenceTier, MarketFaction } from "@/providers/types";
+
+interface CachedCreatureRankingRecord {
+  creature: typeof schema.creatures.$inferSelect;
+  baseProfitAt1000Kph: CreatureProfitabilityResult;
+  bestDropTrend7dPct: number | null;
+  categories: Set<string>;
+  searchableNamesLower: string;
+  itemIds: Set<number>;
+  maxQuality: number;
+  maxDropRate: number;
+  maxItemPriceCopper: number;
+}
+
+const rankingBaseCache = new TtlCache<{
+  market: typeof schema.ahMarkets.$inferSelect | null;
+  records: CachedCreatureRankingRecord[];
+}>(120_000, 16);
+
+export function clearRankingCache(): void {
+  rankingBaseCache.clear();
+}
 
 export interface RankingQueryOptions {
   marketId: string;
@@ -169,12 +193,15 @@ export async function loadCreatureProfitInput(
   const targetRegion = market?.region ?? marketId.split(":")[0] ?? "us";
   const targetFaction: MarketFaction = market?.faction ?? "unified";
   const lootItemIds = baseLoot.map((l) => l.itemId);
-  const [variantsByItem, regionUnifiedBase] = await Promise.all([
-    loadAggregatedVariantsByItemIds(lootItemIds),
-    loadRegionUnifiedBasePrices(lootItemIds, targetRegion),
-  ]);
+  const [containerContents, variantsByItem, regionUnifiedBase] =
+    await Promise.all([
+      loadContainerLootForMarket(lootItemIds, marketId),
+      loadAggregatedVariantsByItemIds(lootItemIds),
+      loadRegionUnifiedBasePrices(lootItemIds, targetRegion),
+    ]);
 
-  const loot = expandLootDropsWithVariants(baseLoot, variantsByItem, {
+  const unpackedLoot = expandContainerLootDrops(baseLoot, containerContents);
+  const loot = expandLootDropsWithVariants(unpackedLoot, variantsByItem, {
     targetRegion,
     targetFaction,
     regionUnifiedBaseByItem: regionUnifiedBase,
@@ -205,163 +232,232 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
 }> {
   const db = getDb();
 
-  const [market] = await db
-    .select()
-    .from(schema.ahMarkets)
-    .where(eq(schema.ahMarkets.id, options.marketId))
-    .limit(1);
-
-  const marketFaction: MarketFaction = market?.faction ?? "alliance";
-  const commissionRate =
-    options.commissionOverride ??
-    (market
-      ? Number(market.defaultCommissionRate)
-      : DEFAULT_MARKET_COMMISSIONS[marketFaction]);
-
   const allowedTiers =
     options.allowedConfidenceTiers && options.allowedConfidenceTiers.length > 0
       ? options.allowedConfidenceTiers
       : (["VERIFIED", "OBSERVED", "ESTIMATED"] as ConfidenceTier[]);
+  const tiersKey = [...allowedTiers].sort().join(",");
+  const timeHorizonDays = options.timeHorizonDays ?? 1;
+  const commKey =
+    options.commissionOverride !== undefined
+      ? options.commissionOverride.toFixed(4)
+      : "default";
+  const cacheKey = `${options.marketId}|${tiersKey}|${commKey}|${timeHorizonDays}`;
 
-  // Fetch all resolved loot joined with creatures, items, market snapshots, and sales estimates
-  const joined = await db
-    .select({
-      creature: schema.creatures,
-      loot: schema.creatureLootResolved,
-      item: schema.items,
-      snapshot: schema.itemMarketSnapshots,
-      sales: schema.itemSalesEstimates,
-    })
-    .from(schema.creatureLootResolved)
-    .innerJoin(
-      schema.creatures,
-      eq(schema.creatureLootResolved.creatureId, schema.creatures.id)
-    )
-    .innerJoin(
-      schema.items,
-      eq(schema.creatureLootResolved.itemId, schema.items.id)
-    )
-    .leftJoin(
-      schema.itemMarketSnapshots,
-      and(
-        eq(schema.itemMarketSnapshots.itemId, schema.items.id),
-        eq(schema.itemMarketSnapshots.marketId, options.marketId)
+  let cached = rankingBaseCache.get(cacheKey);
+  if (!cached) {
+    const [market] = await db
+      .select()
+      .from(schema.ahMarkets)
+      .where(eq(schema.ahMarkets.id, options.marketId))
+      .limit(1);
+
+    const marketFaction: MarketFaction = market?.faction ?? "alliance";
+    const commissionRate =
+      options.commissionOverride ??
+      (market
+        ? Number(market.defaultCommissionRate)
+        : DEFAULT_MARKET_COMMISSIONS[marketFaction]);
+
+    const joined = await db
+      .select({
+        creature: schema.creatures,
+        loot: schema.creatureLootResolved,
+        item: schema.items,
+        snapshot: schema.itemMarketSnapshots,
+        sales: schema.itemSalesEstimates,
+      })
+      .from(schema.creatureLootResolved)
+      .innerJoin(
+        schema.creatures,
+        eq(schema.creatureLootResolved.creatureId, schema.creatures.id)
       )
-    )
-    .leftJoin(
-      schema.itemSalesEstimates,
-      and(
-        eq(schema.itemSalesEstimates.itemId, schema.items.id),
-        eq(schema.itemSalesEstimates.marketId, options.marketId)
+      .innerJoin(
+        schema.items,
+        eq(schema.creatureLootResolved.itemId, schema.items.id)
       )
-    )
-    .where(inArray(schema.creatureLootResolved.confidenceTier, allowedTiers));
+      .leftJoin(
+        schema.itemMarketSnapshots,
+        and(
+          eq(schema.itemMarketSnapshots.itemId, schema.items.id),
+          eq(schema.itemMarketSnapshots.marketId, options.marketId)
+        )
+      )
+      .leftJoin(
+        schema.itemSalesEstimates,
+        and(
+          eq(schema.itemSalesEstimates.itemId, schema.items.id),
+          eq(schema.itemSalesEstimates.marketId, options.marketId)
+        )
+      )
+      .where(inArray(schema.creatureLootResolved.confidenceTier, allowedTiers));
 
-  const byCreature = new Map<
-    number,
-    {
-      creature: typeof schema.creatures.$inferSelect;
-      loot: LootDropInput[];
-      trendByItem: Map<number, number | null>;
-      categories: Set<string>;
+    const byCreature = new Map<
+      number,
+      {
+        creature: typeof schema.creatures.$inferSelect;
+        loot: LootDropInput[];
+        trendByItem: Map<number, number | null>;
+        categories: Set<string>;
+      }
+    >();
+
+    for (const row of joined) {
+      let entry = byCreature.get(row.creature.id);
+      if (!entry) {
+        entry = {
+          creature: row.creature,
+          loot: [],
+          trendByItem: new Map(),
+          categories: new Set(),
+        };
+        byCreature.set(row.creature.id, entry);
+      }
+
+      if (row.item.itemClass) {
+        entry.categories.add(row.item.itemClass.toLowerCase());
+      }
+
+      const trend7d =
+        row.snapshot?.trend7dPct !== null &&
+        row.snapshot?.trend7dPct !== undefined
+          ? Number(row.snapshot.trend7dPct)
+          : null;
+      entry.trendByItem.set(row.item.id, trend7d);
+
+      entry.loot.push({
+        itemId: row.item.id,
+        itemName: row.item.name,
+        quality: row.item.quality,
+        bindType: row.item.bindType,
+        vendorSellCopper: row.item.vendorSellCopper,
+        isQuestOnly: row.loot.isQuestOnly,
+        isCommodity: row.item.isCommodity,
+        lootMethod: row.loot.lootMethod,
+        dropRate: Number(row.loot.dropRate),
+        minQty: row.loot.minQty,
+        maxQty: row.loot.maxQty,
+        avgQty: Number(row.loot.avgQty),
+        avgQtyIsAssumed: row.loot.avgQtyIsAssumed,
+        confidenceTier: row.loot.confidenceTier,
+        sampleSize: row.loot.sampleSize,
+        reporterCount: row.loot.reporterCount,
+        ciLow: row.loot.ciLow !== null ? Number(row.loot.ciLow) : null,
+        ciHigh: row.loot.ciHigh !== null ? Number(row.loot.ciHigh) : null,
+        source: row.loot.source,
+        lowestBuyoutCopper: row.snapshot?.lowestBuyoutCopper ?? null,
+        p10Copper: row.snapshot?.p10Copper ?? null,
+        medianCopper: row.snapshot?.medianCopper ?? null,
+        marketValueCopper: row.snapshot?.marketValueCopper ?? null,
+        clearingPriceCopper: row.snapshot?.clearingPriceCopper ?? null,
+        availableQty: row.snapshot?.availableQty ?? 0,
+        listingCount: row.snapshot?.listingCount ?? 0,
+        trend7dPct: trend7d,
+        trend30dPct:
+          row.snapshot?.trend30dPct !== null &&
+          row.snapshot?.trend30dPct !== undefined
+            ? Number(row.snapshot.trend30dPct)
+            : null,
+        priceStatus: row.snapshot?.priceStatus ?? "MISSING",
+        snapshotAt: row.snapshot?.snapshotAt ?? null,
+        estimatedSoldPerDay:
+          row.sales?.estimatedSoldPerDay !== null &&
+          row.sales?.estimatedSoldPerDay !== undefined
+            ? Number(row.sales.estimatedSoldPerDay)
+            : null,
+        daysSeen: row.sales?.daysSeen ?? null,
+        salesDataStatus: row.sales?.dataStatus ?? "MISSING",
+      });
     }
-  >();
 
-  for (const row of joined) {
-    let entry = byCreature.get(row.creature.id);
-    if (!entry) {
-      entry = {
-        creature: row.creature,
-        loot: [],
-        trendByItem: new Map(),
-        categories: new Set(),
-      };
-      byCreature.set(row.creature.id, entry);
-    }
+    const targetRegion = market?.region ?? options.marketId.split(":")[0] ?? "us";
+    const allLootItemIds = Array.from(new Set(joined.map((r) => r.item.id)));
+    const [containerContents, variantsByItem, regionUnifiedBase] =
+      await Promise.all([
+        loadContainerLootForMarket(allLootItemIds, options.marketId),
+        loadAggregatedVariantsByItemIds(allLootItemIds),
+        loadRegionUnifiedBasePrices(allLootItemIds, targetRegion),
+      ]);
 
-    if (row.item.itemClass) {
-      entry.categories.add(row.item.itemClass.toLowerCase());
-    }
+    // Evaluate at reference K = 1000, E = 0 so scaling to any KPH & expenses is exact to the copper
+    const refParams: ProfitabilityParams = {
+      killsPerHour: 1000,
+      hourlyExpensesCopper: 0,
+      marketFaction,
+      commissionRate,
+      timeHorizonDays,
+    };
 
-    const trend7d =
-      row.snapshot?.trend7dPct !== null &&
-      row.snapshot?.trend7dPct !== undefined
-        ? Number(row.snapshot.trend7dPct)
+    const records: CachedCreatureRankingRecord[] = [];
+
+    for (const { creature, loot: baseLoot, trendByItem, categories } of byCreature.values()) {
+      const unpacked = expandContainerLootDrops(baseLoot, containerContents);
+      const loot = expandLootDropsWithVariants(unpacked, variantsByItem, {
+        targetRegion,
+        targetFaction: marketFaction,
+        regionUnifiedBaseByItem: regionUnifiedBase,
+      });
+
+      const prof = calculateCreatureProfitability(
+        {
+          creatureId: creature.id,
+          creatureName: creature.name,
+          rawCoinMinCopper: creature.rawCoinMinCopper,
+          rawCoinMaxCopper: creature.rawCoinMaxCopper,
+          rawCoinSource: creature.rawCoinSource,
+          loot,
+        },
+        refParams
+      );
+
+      let maxQuality = 0;
+      let maxDropRate = 0;
+      let maxItemPriceCopper = 0;
+      const itemIds = new Set<number>();
+      const names: string[] = [];
+
+      for (const l of loot) {
+        itemIds.add(l.itemId);
+        names.push(l.itemName.toLowerCase());
+        if (l.quality > maxQuality) maxQuality = l.quality;
+        if (l.dropRate > maxDropRate) maxDropRate = l.dropRate;
+        const p = l.clearingPriceCopper ?? l.vendorSellCopper;
+        if (p > maxItemPriceCopper) maxItemPriceCopper = p;
+      }
+
+      const bestDropTrend7dPct = prof.bestDrop
+        ? (trendByItem.get(prof.bestDrop.itemId) ?? null)
         : null;
-    entry.trendByItem.set(row.item.id, trend7d);
 
-    entry.loot.push({
-      itemId: row.item.id,
-      itemName: row.item.name,
-      quality: row.item.quality,
-      bindType: row.item.bindType,
-      vendorSellCopper: row.item.vendorSellCopper,
-      isQuestOnly: row.loot.isQuestOnly,
-      isCommodity: row.item.isCommodity,
-      lootMethod: row.loot.lootMethod,
-      dropRate: Number(row.loot.dropRate),
-      minQty: row.loot.minQty,
-      maxQty: row.loot.maxQty,
-      avgQty: Number(row.loot.avgQty),
-      avgQtyIsAssumed: row.loot.avgQtyIsAssumed,
-      confidenceTier: row.loot.confidenceTier,
-      sampleSize: row.loot.sampleSize,
-      reporterCount: row.loot.reporterCount,
-      ciLow: row.loot.ciLow !== null ? Number(row.loot.ciLow) : null,
-      ciHigh: row.loot.ciHigh !== null ? Number(row.loot.ciHigh) : null,
-      source: row.loot.source,
-      lowestBuyoutCopper: row.snapshot?.lowestBuyoutCopper ?? null,
-      p10Copper: row.snapshot?.p10Copper ?? null,
-      medianCopper: row.snapshot?.medianCopper ?? null,
-      marketValueCopper: row.snapshot?.marketValueCopper ?? null,
-      clearingPriceCopper: row.snapshot?.clearingPriceCopper ?? null,
-      availableQty: row.snapshot?.availableQty ?? 0,
-      listingCount: row.snapshot?.listingCount ?? 0,
-      trend7dPct: trend7d,
-      trend30dPct:
-        row.snapshot?.trend30dPct !== null &&
-        row.snapshot?.trend30dPct !== undefined
-          ? Number(row.snapshot.trend30dPct)
-          : null,
-      priceStatus: row.snapshot?.priceStatus ?? "MISSING",
-      snapshotAt: row.snapshot?.snapshotAt ?? null,
-      estimatedSoldPerDay:
-        row.sales?.estimatedSoldPerDay !== null &&
-        row.sales?.estimatedSoldPerDay !== undefined
-          ? Number(row.sales.estimatedSoldPerDay)
-          : null,
-      daysSeen: row.sales?.daysSeen ?? null,
-      salesDataStatus: row.sales?.dataStatus ?? "MISSING",
-    });
+      // Strip per-item breakdown array in cached ranking summary to keep memory tiny & payloads fast
+      records.push({
+        creature,
+        baseProfitAt1000Kph: { ...prof, items: [] },
+        bestDropTrend7dPct,
+        categories,
+        searchableNamesLower: names.join("\n"),
+        itemIds,
+        maxQuality,
+        maxDropRate,
+        maxItemPriceCopper,
+      });
+    }
+
+    cached = { market: market ?? null, records };
+    rankingBaseCache.set(cacheKey, cached);
   }
 
-  const targetRegion = market?.region ?? options.marketId.split(":")[0] ?? "us";
-  const allLootItemIds = Array.from(new Set(joined.map((r) => r.item.id)));
-  const [variantsByItem, regionUnifiedBase] = await Promise.all([
-    loadAggregatedVariantsByItemIds(allLootItemIds),
-    loadRegionUnifiedBasePrices(allLootItemIds, targetRegion),
-  ]);
-
-  const profitParams: ProfitabilityParams = {
-    killsPerHour: options.killsPerHour,
-    hourlyExpensesCopper: options.hourlyExpensesCopper ?? 0,
-    marketFaction,
-    commissionRate,
-    timeHorizonDays: options.timeHorizonDays ?? 1,
-  };
-
+  const K = Math.max(1, options.killsPerHour);
+  const E = Math.max(0, options.hourlyExpensesCopper ?? 0);
   const searchLower = options.search?.trim().toLowerCase() ?? "";
+  const numericSearch = /^\d+$/.test(searchLower) ? Number(searchLower) : null;
   const zoneLower = options.zoneName?.trim().toLowerCase() ?? "";
   const categoryLower = options.itemCategory?.trim().toLowerCase() ?? "";
 
   const evaluated: Omit<RankedCreatureRow, "rank">[] = [];
 
-  for (const { creature, loot: baseLoot, trendByItem, categories } of byCreature.values()) {
-    const loot = expandLootDropsWithVariants(baseLoot, variantsByItem, {
-      targetRegion,
-      targetFaction: marketFaction,
-      regionUnifiedBaseByItem: regionUnifiedBase,
-    });
+  for (const rec of cached.records) {
+    const { creature, baseProfitAt1000Kph } = rec;
     if (zoneLower && (creature.primaryZoneName ?? "").toLowerCase() !== zoneLower) {
       continue;
     }
@@ -379,61 +475,64 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
     ) {
       continue;
     }
-
     if (searchLower) {
       const nameHit = creature.name.toLowerCase().includes(searchLower);
       const zoneHit = (creature.primaryZoneName ?? "")
         .toLowerCase()
         .includes(searchLower);
-      const itemHit = loot.some(
-        (l) =>
-          l.itemName.toLowerCase().includes(searchLower) ||
-          String(l.itemId) === searchLower
-      );
+      const itemHit =
+        (numericSearch !== null && rec.itemIds.has(numericSearch)) ||
+        rec.searchableNamesLower.includes(searchLower);
       if (!nameHit && !zoneHit && !itemHit) continue;
     }
-
-    if (options.minQuality !== undefined) {
-      if (!loot.some((l) => l.quality >= options.minQuality!)) continue;
+    if (options.minQuality !== undefined && rec.maxQuality < options.minQuality) {
+      continue;
     }
-    if (categoryLower) {
-      if (!categories.has(categoryLower)) continue;
+    if (categoryLower && !rec.categories.has(categoryLower)) {
+      continue;
     }
-    if (options.minDropRate !== undefined) {
-      if (!loot.some((l) => l.dropRate >= options.minDropRate!)) continue;
+    if (options.minDropRate !== undefined && rec.maxDropRate < options.minDropRate) {
+      continue;
     }
-    if (options.minItemPriceCopper !== undefined) {
-      if (
-        !loot.some(
-          (l) => (l.clearingPriceCopper ?? l.vendorSellCopper) >= options.minItemPriceCopper!
-        )
-      ) {
-        continue;
-      }
-    }
-
-    const profitability = calculateCreatureProfitability(
-      {
-        creatureId: creature.id,
-        creatureName: creature.name,
-        rawCoinMinCopper: creature.rawCoinMinCopper,
-        rawCoinMaxCopper: creature.rawCoinMaxCopper,
-        rawCoinSource: creature.rawCoinSource,
-        loot,
-      },
-      profitParams
-    );
-
     if (
-      options.minEgphCopper !== undefined &&
-      profitability.egphLiquidityAdjustedCopper < options.minEgphCopper
+      options.minItemPriceCopper !== undefined &&
+      rec.maxItemPriceCopper < options.minItemPriceCopper
     ) {
       continue;
     }
 
-    const bestDropTrend7dPct = profitability.bestDrop
-      ? (trendByItem.get(profitability.bestDrop.itemId) ?? null)
-      : null;
+    // Exact linear scaling from reference K=1000, E=0 to user (K, E)
+    const egphLiquidityAdjustedCopper = Math.round(
+      (baseProfitAt1000Kph.egphLiquidityAdjustedCopper / 1000) * K - E
+    );
+    const egphGrossEvCopper = Math.round(
+      (baseProfitAt1000Kph.egphGrossEvCopper / 1000) * K - E
+    );
+    const egpkLiquidityAdjustedCopper = Math.round(egphLiquidityAdjustedCopper / K);
+    const egpkGrossEvCopper = Math.round(egphGrossEvCopper / K);
+
+    if (
+      options.minEgphCopper !== undefined &&
+      egphLiquidityAdjustedCopper < options.minEgphCopper
+    ) {
+      continue;
+    }
+
+    const profitability: CreatureProfitabilityResult = {
+      ...baseProfitAt1000Kph,
+      egphLiquidityAdjustedCopper,
+      egphGrossEvCopper,
+      egpkLiquidityAdjustedCopper,
+      egpkGrossEvCopper,
+      unknownLiquidityEvPerHourCopper: Math.round(
+        (baseProfitAt1000Kph.unknownLiquidityEvPerHourCopper / 1000) * K
+      ),
+      appliedParams: {
+        ...baseProfitAt1000Kph.appliedParams,
+        killsPerHour: K,
+        hourlyExpensesCopper: E,
+      },
+    };
 
     evaluated.push({
       creatureId: creature.id,
@@ -444,7 +543,7 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
       classification: creature.classification,
       zoneName: creature.primaryZoneName,
       profitability,
-      bestDropTrend7dPct,
+      bestDropTrend7dPct: rec.bestDropTrend7dPct,
     });
   }
 
@@ -495,7 +594,7 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
     }));
 
   return {
-    market: market ?? null,
+    market: cached.market,
     total: evaluated.length,
     rows: paged,
   };

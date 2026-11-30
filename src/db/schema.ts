@@ -317,6 +317,80 @@ export const creatureLootResolved = pgTable(
   ]
 );
 
+export const itemContainerLoot = pgTable(
+  "item_container_loot",
+  {
+    containerItemId: integer("container_item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "cascade" }),
+    containedItemId: integer("contained_item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "cascade" }),
+    dropRate: numeric("drop_rate", { precision: 10, scale: 8 }).notNull(),
+    minQty: integer("min_qty").notNull().default(1),
+    maxQty: integer("max_qty").notNull().default(1),
+    avgQty: numeric("avg_qty", { precision: 8, scale: 4 })
+      .notNull()
+      .default("1.0000"),
+    confidenceTier: confidenceTierEnum("confidence_tier")
+      .notNull()
+      .default("ESTIMATED"),
+    source: text("source").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.containerItemId, table.containedItemId],
+    }),
+    index("item_container_contained_idx").on(table.containedItemId),
+  ]
+);
+
+export const worldObjects = pgTable(
+  "world_objects",
+  {
+    id: integer("id").primaryKey(),
+    name: text("name").notNull(),
+    objectKind: text("object_kind").notNull().default("object"), // clam | herb | vein | chest | object
+    source: text("source").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [index("world_objects_name_idx").on(table.name)]
+);
+
+export const worldObjectLoot = pgTable(
+  "world_object_loot",
+  {
+    objectId: integer("object_id")
+      .notNull()
+      .references(() => worldObjects.id, { onDelete: "cascade" }),
+    itemId: integer("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "cascade" }),
+    dropRate: numeric("drop_rate", { precision: 10, scale: 8 }).notNull(),
+    minQty: integer("min_qty").notNull().default(1),
+    maxQty: integer("max_qty").notNull().default(1),
+    avgQty: numeric("avg_qty", { precision: 8, scale: 4 })
+      .notNull()
+      .default("1.0000"),
+    confidenceTier: confidenceTierEnum("confidence_tier")
+      .notNull()
+      .default("ESTIMATED"),
+    source: text("source").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.objectId, table.itemId] }),
+    index("world_object_loot_item_idx").on(table.itemId),
+  ]
+);
+
 export const ahMarkets = pgTable(
   "ah_markets",
   {

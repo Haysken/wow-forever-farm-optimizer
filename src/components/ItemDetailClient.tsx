@@ -78,6 +78,26 @@ interface ItemDetailResponse {
     usPriceStatus: string;
     usCalibrationNote: string;
   }>;
+  worldObjectSources?: Array<{
+    objectId: number;
+    objectName: string;
+    objectKind: string;
+    dropRate: number;
+    avgQty: number;
+    confidenceTier: ConfidenceTier;
+    source: string;
+    evPerNodeCopper: number;
+    evPerHourCopper: number;
+  }>;
+  containerSources?: Array<{
+    containerItemId: number;
+    containerName: string;
+    quality: number;
+    dropRate: number;
+    avgQty: number;
+    confidenceTier: ConfidenceTier;
+    source: string;
+  }>;
   historyHourly: Array<{
     ts: string;
     minCopper: number | null;
@@ -561,6 +581,123 @@ export function ItemDetailClient({
         hourlyPoints={historyHourly}
         marketLabel={data.selectedMarket?.displayName ?? marketId}
       />
+
+      {/* World Object & Container Sources (e.g. Giant Clam -> Blue Pearl, Big-mouth Clam -> Golden Pearl) */}
+      {((data.worldObjectSources?.length ?? 0) > 0 ||
+        (data.containerSources?.length ?? 0) > 0) && (
+        <section className="overflow-hidden rounded-xl border border-emerald-500/30 bg-[#12161f]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-4 py-3">
+            <div>
+              <h2 className="text-sm font-semibold text-emerald-200">
+                World Objects, Clams &amp; Containers ({(data.worldObjectSources?.length ?? 0) + (data.containerSources?.length ?? 0)})
+              </h2>
+              <p className="text-[11px] text-zinc-500">
+                Non-creature sources such as Giant Clams, mineral veins, herbs, chests, and openable containers (Classic 1.12 ESTIMATED)
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#0d1017] text-[10px] uppercase text-zinc-400">
+                <tr>
+                  <th className="px-3 py-2">Source</th>
+                  <th className="px-3 py-2">Type</th>
+                  <th className="px-3 py-2 text-right">Drop Rate</th>
+                  <th className="px-3 py-2 text-right">Avg Qty</th>
+                  <th className="px-3 py-2 text-right">Est. EV / Node</th>
+                  <th className="px-3 py-2 text-right">Est. EV / Hr ({killsPerHour}/hr)</th>
+                  <th className="px-3 py-2">Confidence</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/70">
+                {(data.worldObjectSources ?? []).map((obj) => (
+                  <tr key={`obj-${obj.objectId}`} className="hover:bg-emerald-500/[0.04]">
+                    <td className="px-3 py-2 font-semibold text-zinc-100">
+                      <a
+                        href={`https://everlookdb.com/object/${obj.objectId}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="hover:text-amber-300 hover:underline"
+                      >
+                        {obj.objectName}
+                      </a>
+                      <span className="ml-1.5 font-mono text-[10px] text-zinc-500">
+                        Obj #{obj.objectId}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2">
+                      <span className="rounded border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-300">
+                        {obj.objectKind}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono font-semibold text-zinc-100">
+                      {formatPercent(obj.dropRate)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono text-zinc-300">
+                      {obj.avgQty.toFixed(2)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono text-zinc-200">
+                      {formatCopperShort(obj.evPerNodeCopper)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono font-bold text-amber-300">
+                      {formatCopperFull(obj.evPerHourCopper)}
+                    </td>
+                    <td className="px-3 py-2">
+                      <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                        EST
+                      </span>
+                      <span className="ml-1.5 text-[10px] text-zinc-500">
+                        {obj.source}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+                {(data.containerSources ?? []).map((cnt) => {
+                  const cntRarity = getRarityMeta(cnt.quality);
+                  return (
+                    <tr key={`cnt-${cnt.containerItemId}`} className="hover:bg-amber-500/[0.03]">
+                      <td className="px-3 py-2">
+                        <Link
+                          href={`/items/${cnt.containerItemId}?marketId=${encodeURIComponent(marketId)}`}
+                          className={`font-semibold hover:underline ${cntRarity.textClass}`}
+                        >
+                          {cnt.containerName}
+                        </Link>
+                        <span className="ml-1.5 font-mono text-[10px] text-zinc-500">
+                          Item #{cnt.containerItemId}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2">
+                        <span className="rounded border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-sky-300">
+                          Container
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono font-semibold text-zinc-100">
+                        {formatPercent(cnt.dropRate)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono text-zinc-300">
+                        {cnt.avgQty.toFixed(2)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono text-zinc-500">—</td>
+                      <td className="px-3 py-2 text-right font-mono text-zinc-500">
+                        Open container
+                      </td>
+                      <td className="px-3 py-2">
+                        <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                          EST
+                        </span>
+                        <span className="ml-1.5 text-[10px] text-zinc-500">
+                          {cnt.source}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* Creature Source Comparison Table */}
       <section className="overflow-hidden rounded-xl border border-zinc-800 bg-[#12161f]">
