@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { getDb, schema } from "@/db";
+import { getNonCreatureSourcesForItem } from "@/db/container-and-objects-service";
 import { loadCreatureProfitInput } from "@/db/profitability-service";
 import {
   getItemVariantsSummary,
@@ -478,7 +479,14 @@ export async function getItemDetail(
     (a, b) => b.totalEgphCopper - a.totalEgphCopper || b.dropRate - a.dropRate
   );
 
-  const variants = await getItemVariantsSummary(itemId, item.vendorSellCopper);
+  const [variants, nonCreature] = await Promise.all([
+    getItemVariantsSummary(itemId, item.vendorSellCopper),
+    getNonCreatureSourcesForItem(
+      itemId,
+      effectiveMarket?.id ?? targetMarketId,
+      options.killsPerHour
+    ),
+  ]);
 
   return {
     item,
@@ -486,6 +494,8 @@ export async function getItemDetail(
     region,
     markets: marketsWithLiquidity,
     variants,
+    worldObjectSources: nonCreature.worldObjectSources,
+    containerSources: nonCreature.containerSources,
     historyHourly: historyHourly.map((p) => ({
       ts: p.bucketTs.toISOString(),
       minCopper: p.minCopper,

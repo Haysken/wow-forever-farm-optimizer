@@ -68,6 +68,27 @@ interface RankingRow {
   };
 }
 
+interface WorldObjectRow {
+  rank: number;
+  objectId: number;
+  objectName: string;
+  objectKind: string;
+  profitability: {
+    egphLiquidityAdjustedCopper: number;
+    egphGrossEvCopper: number;
+    egpkLiquidityAdjustedCopper: number;
+    weightedLiquidityScore: number | null;
+    overallConfidence: ConfidenceTier;
+    bestDrop: {
+      itemId: number;
+      itemName: string;
+      quality: number;
+      dropRate: number;
+      unitGrossCopper: number;
+    } | null;
+  };
+}
+
 interface DbCounts {
   zones: number;
   items: number;
@@ -104,6 +125,10 @@ export function DashboardClient() {
   const [sortBy, setSortBy] = useState<string>("egph_adjusted");
 
   // Data state
+  const [farmMode, setFarmMode] = useState<"creatures" | "objects">("creatures");
+  const [objectKind, setObjectKind] = useState<string>("");
+  const [objectRows, setObjectRows] = useState<WorldObjectRow[]>([]);
+  const [objectTotal, setObjectTotal] = useState(0);
   const [rows, setRows] = useState<RankingRow[]>([]);
   const [total, setTotal] = useState(0);
   const [activeMarket, setActiveMarket] = useState<MarketOption | null>(null);
@@ -199,20 +224,50 @@ export function DashboardClient() {
     params.set("limit", "100");
 
     try {
-      const res = await fetch(`/api/v1/rankings?${params.toString()}`);
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error ?? "Failed to load farm rankings");
+      if (farmMode === "objects") {
+        const objParams = new URLSearchParams();
+        objParams.set("marketId", marketId);
+        objParams.set("nodesPerHour", String(Math.max(1, killsPerHour)));
+        objParams.set(
+          "hourlyExpensesCopper",
+          String(Math.round(Math.max(0, expensesGold) * 10_000))
+        );
+        if (commissionOverridePct.trim() !== "") {
+          const parsed = Number(commissionOverridePct) / 100;
+          if (Number.isFinite(parsed) && parsed >= 0 && parsed < 1) {
+            objParams.set("commissionOverride", String(parsed));
+          }
+        }
+        if (objectKind) objParams.set("objectKind", objectKind);
+        if (search.trim()) objParams.set("search", search.trim());
+        objParams.set("limit", "100");
+
+        const res = await fetch(`/api/v1/world-objects?${objParams.toString()}`);
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error ?? "Failed to load world object rankings");
+        }
+        setObjectRows(data.rows ?? []);
+        setObjectTotal(data.total ?? 0);
+        setActiveMarket(data.market ?? null);
+      } else {
+        const res = await fetch(`/api/v1/rankings?${params.toString()}`);
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error ?? "Failed to load farm rankings");
+        }
+        setRows(data.rows ?? []);
+        setTotal(data.total ?? 0);
+        setActiveMarket(data.market ?? null);
       }
-      setRows(data.rows ?? []);
-      setTotal(data.total ?? 0);
-      setActiveMarket(data.market ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load rankings");
     } finally {
       setLoading(false);
     }
   }, [
+    farmMode,
+    objectKind,
     marketId,
     killsPerHour,
     expensesGold,
@@ -265,6 +320,30 @@ export function DashboardClient() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex items-center gap-1 rounded-lg border border-amber-500/30 bg-[#0d1016] p-0.5">
+              <button
+                type="button"
+                onClick={() => setFarmMode("creatures")}
+                className={`rounded-md px-3 py-1 font-semibold transition-colors ${
+                  farmMode === "creatures"
+                    ? "bg-amber-500/20 text-amber-200"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                Creatures (NPCs)
+              </button>
+              <button
+                type="button"
+                onClick={() => setFarmMode("objects")}
+                className={`rounded-md px-3 py-1 font-semibold transition-colors ${
+                  farmMode === "objects"
+                    ? "bg-emerald-500/20 text-emerald-200"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                World Objects &amp; Clams
+              </button>
+            </div>
             {activeMarket && (
               <span
                 className={`rounded-full border px-2.5 py-1 font-medium ${factionBadgeClass(activeMarket.faction)}`}
@@ -540,11 +619,37 @@ export function DashboardClient() {
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
           <span>
-            Showing <strong className="text-zinc-200">{rows.length}</strong> of{" "}
-            <strong className="text-zinc-200">{total}</strong> ranked creatures
-            at {killsPerHour} kills/hr
+            {farmMode === "objects" ? (
+              <>
+                Showing{" "}
+                <strong className="text-zinc-200">{objectRows.length}</strong>{" "}
+                of <strong className="text-zinc-200">{objectTotal}</strong>{" "}
+                ranked world objects (clams, herbs, veins, chests) at{" "}
+                {killsPerHour} nodes/hr
+              </>
+            ) : (
+              <>
+                Showing <strong className="text-zinc-200">{rows.length}</strong>{" "}
+                of <strong className="text-zinc-200">{total}</strong> ranked
+                creatures at {killsPerHour} kills/hr
+              </>
+            )}
           </span>
           <div className="flex items-center gap-3">
+            {farmMode === "objects" && (
+              <select
+                value={objectKind}
+                onChange={(e) => setObjectKind(e.target.value)}
+                className="rounded border border-emerald-500/35 bg-[#0d1016] px-2 py-1 text-xs text-emerald-200"
+              >
+                <option value="">All Object Types</option>
+                <option value="clam">Clams (Giant Clam, etc.)</option>
+                <option value="herb">Herbs</option>
+                <option value="vein">Mineral Veins</option>
+                <option value="chest">Chests &amp; Crates</option>
+                <option value="object">Other Objects</option>
+              </select>
+            )}
             <input
               type="number"
               placeholder="Min Item Price (g)"
@@ -575,7 +680,124 @@ export function DashboardClient() {
       )}
 
       {/* Main Ranked Table */}
-      <section className="overflow-hidden rounded-xl border border-zinc-800 bg-[#12161f]">
+      {farmMode === "objects" ? (
+        <section className="overflow-hidden rounded-xl border border-emerald-500/25 bg-[#12161f]">
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-zinc-800 bg-[#0d1017] text-[11px] uppercase tracking-wider text-zinc-400">
+                  <th className="px-3 py-2.5">Rank</th>
+                  <th className="px-3 py-2.5">World Object / Node</th>
+                  <th className="px-3 py-2.5">Type</th>
+                  <th className="px-3 py-2.5">Best Drop</th>
+                  <th className="px-3 py-2.5 text-right">Drop Rate</th>
+                  <th className="px-3 py-2.5 text-right">Market Price</th>
+                  <th className="px-3 py-2.5 text-right">Gold / Node</th>
+                  <th className="px-3 py-2.5 text-right">Gold / Hour (Adj)</th>
+                  <th className="px-3 py-2.5 text-right">Gross EV / Hr</th>
+                  <th className="px-3 py-2.5">Confidence</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/70">
+                {loading && objectRows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={10}
+                      className="px-4 py-12 text-center text-zinc-500"
+                    >
+                      Calculating live World Object &amp; Clam profitability...
+                    </td>
+                  </tr>
+                ) : objectRows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={10}
+                      className="px-4 py-12 text-center text-zinc-500"
+                    >
+                      No world objects match the current search or type filter.
+                    </td>
+                  </tr>
+                ) : (
+                  objectRows.map((row) => {
+                    const best = row.profitability.bestDrop;
+                    const rarity = best ? getRarityMeta(best.quality) : null;
+                    const conf =
+                      CONFIDENCE_BADGE[row.profitability.overallConfidence];
+                    return (
+                      <tr
+                        key={row.objectId}
+                        className="transition-colors hover:bg-emerald-500/[0.04]"
+                      >
+                        <td className="px-3 py-2.5 font-mono text-zinc-500">
+                          #{row.rank}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <a
+                            href={`https://everlookdb.com/object/${row.objectId}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-semibold text-zinc-100 hover:text-emerald-300 hover:underline"
+                          >
+                            {row.objectName}
+                          </a>
+                          <span className="ml-1.5 font-mono text-[10px] text-zinc-600">
+                            #{row.objectId}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span className="rounded border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-300">
+                            {row.objectKind}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          {best ? (
+                            <Link
+                              href={`/items/${best.itemId}?marketId=${encodeURIComponent(marketId)}`}
+                              className={`font-medium hover:underline ${rarity?.textClass ?? "text-zinc-200"}`}
+                            >
+                              {best.itemName}
+                            </Link>
+                          ) : (
+                            <span className="text-zinc-600">—</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono text-zinc-300">
+                          {best ? formatPercent(best.dropRate) : "—"}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono text-zinc-200">
+                          {best ? formatCopperShort(best.unitGrossCopper) : "—"}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono text-zinc-300">
+                          {formatCopperShort(
+                            row.profitability.egpkLiquidityAdjustedCopper
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono font-bold text-amber-300">
+                          {formatCopperFull(
+                            row.profitability.egphLiquidityAdjustedCopper
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono text-zinc-400">
+                          {formatCopperShort(row.profitability.egphGrossEvCopper)}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            title={conf.tooltip}
+                            className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-semibold ${conf.className}`}
+                          >
+                            {conf.short}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : (
+        <section className="overflow-hidden rounded-xl border border-zinc-800 bg-[#12161f]">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
@@ -735,6 +957,7 @@ export function DashboardClient() {
           </table>
         </div>
       </section>
+      )}
     </div>
   );
 }
