@@ -6,13 +6,20 @@ import {
   ArrowLeft,
   Info,
   Layers,
+  MapPin,
   Sparkles,
   Swords,
 } from "lucide-react";
 import { EstimatedSalesSection } from "@/components/EstimatedSalesSection";
 import { PriceHistoryChart } from "@/components/PriceHistoryChart";
 import {
+  formatRespawnDuration,
+  type SpawnCapacityInfo,
+  type ZoneDiversitySummary,
+} from "@/domain/profitability/spawn-density";
+import {
   CONFIDENCE_BADGE,
+  SPAWN_DENSITY_BADGE,
   factionBadgeClass,
   formatCopperFull,
   formatCopperShort,
@@ -136,12 +143,14 @@ interface VariantDetailResponse {
     usPriceStatus: string;
     usCalibrationNote: string;
   }>;
+  zoneDiversity?: ZoneDiversitySummary[];
   creatureSources: Array<{
     creatureId: number;
     creatureName: string;
     minLevel: number | null;
     maxLevel: number | null;
     zoneName: string | null;
+    spawnInfo?: SpawnCapacityInfo;
     lootMethod: string;
     baseDropRate: number;
     effectiveDropRate: number;
@@ -730,6 +739,88 @@ export function ItemVariantDetailClient({
         </div>
       </section>
 
+      {/* Zone Spawn Diversity & Mob Quantity */}
+      {data.zoneDiversity && data.zoneDiversity.length > 0 && (
+        <section className="overflow-hidden rounded-xl border border-sky-500/30 bg-[#12161f]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-4 py-3">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-semibold text-sky-200">
+                <MapPin className="h-4 w-4 text-sky-400" />
+                Best Zones by Mob Diversity &amp; Spawn Quantity ({data.zoneDiversity.length} zones)
+              </h2>
+              <p className="text-[11px] text-zinc-500">
+                Classic 1.12 spawn counts &amp; distinct dropping mobs per zone for {variant.fullName} (ESTIMATED)
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#0d1017] text-[10px] uppercase text-zinc-400">
+                <tr>
+                  <th className="px-3 py-2">Zone</th>
+                  <th className="px-3 py-2 text-right">Mob Diversity</th>
+                  <th className="px-3 py-2 text-right">Total Spawns</th>
+                  <th className="px-3 py-2 text-right">Est. Variant Drop</th>
+                  <th className="px-3 py-2">Dropping Mobs in Zone</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/70">
+                {data.zoneDiversity.slice(0, 12).map((z) => {
+                  const density = SPAWN_DENSITY_BADGE[z.densityTier];
+                  return (
+                    <tr key={z.zoneName} className="hover:bg-sky-500/[0.04]">
+                      <td className="px-3 py-2 font-semibold text-zinc-100 whitespace-nowrap">
+                        {z.zoneName}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono text-zinc-300 whitespace-nowrap">
+                        {z.distinctCreatureTypes}{" "}
+                        {z.distinctCreatureTypes === 1 ? "mob" : "mobs"}
+                      </td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                        {z.totalSpawnsInZone > 0 ? (
+                          <span
+                            title={density.tooltip}
+                            className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${density.className}`}
+                          >
+                            {z.totalSpawnsInZone.toLocaleString()} ({density.label})
+                          </span>
+                        ) : (
+                          <span className="text-zinc-600">Unknown</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono text-fuchsia-300">
+                        {formatPercent(z.weightedAvgDropRate, 3)}
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="flex flex-wrap gap-1.5">
+                          {z.mobs.slice(0, 5).map((m) => (
+                            <Link
+                              key={m.creatureId}
+                              href={`/creatures/${m.creatureId}?marketId=${encodeURIComponent(marketId)}&kph=${killsPerHour}`}
+                              className="rounded border border-zinc-700/80 bg-[#0d1016] px-1.5 py-0.5 text-[10px] text-zinc-300 hover:border-amber-500/50 hover:text-amber-200"
+                            >
+                              {m.creatureName}{" "}
+                              <span className="font-mono text-zinc-500">
+                                ({m.spawnCount !== null ? `${m.spawnCount}×` : "?"})
+                              </span>
+                            </Link>
+                          ))}
+                          {z.mobs.length > 5 && (
+                            <span className="text-[10px] text-zinc-500">
+                              +{z.mobs.length - 5} more
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       {/* Dropping Creatures */}
       <section className="overflow-hidden rounded-xl border border-zinc-800 bg-[#12161f]">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-4 py-3">
@@ -765,6 +856,7 @@ export function ItemVariantDetailClient({
                 <th className="px-3 py-2.5">Creature</th>
                 <th className="px-3 py-2.5">Level</th>
                 <th className="px-3 py-2.5">Zone</th>
+                <th className="px-3 py-2.5 text-right">Spawns</th>
                 <th className="px-3 py-2.5 text-right">Base Drop</th>
                 <th className="px-3 py-2.5 text-right">
                   Est. Variant Drop (1/{variant.totalVariantsCount})
@@ -778,7 +870,7 @@ export function ItemVariantDetailClient({
               {creatureSources.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={8}
+                    colSpan={9}
                     className="px-4 py-8 text-center text-zinc-500"
                   >
                     No synced creature loot tables drop {item.name} yet.
@@ -787,6 +879,8 @@ export function ItemVariantDetailClient({
               ) : (
                 creatureSources.map((src) => {
                   const conf = CONFIDENCE_BADGE[src.confidenceTier];
+                  const sp = src.spawnInfo;
+                  const density = SPAWN_DENSITY_BADGE[sp?.densityTier ?? "unknown"];
                   return (
                     <tr
                       key={`${src.creatureId}-${src.lootMethod}`}
@@ -808,6 +902,18 @@ export function ItemVariantDetailClient({
                       </td>
                       <td className="px-3 py-2.5 text-zinc-300">
                         {src.zoneName ?? "—"}
+                      </td>
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        {sp && sp.spawnCount !== null ? (
+                          <span
+                            title={`${density.tooltip}${sp.maxKillsPerHour !== null ? ` · Max ~${sp.maxKillsPerHour} kills/hr` : ""}`}
+                            className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${density.className}`}
+                          >
+                            {sp.spawnCount.toLocaleString()} · {formatRespawnDuration(sp.avgRespawnSecs)}
+                          </span>
+                        ) : (
+                          <span className="text-zinc-600">—</span>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono text-zinc-400">
                         {formatPercent(src.baseDropRate)}

@@ -11,6 +11,10 @@ import {
   computeDropProbabilityMetrics,
   DEFAULT_MARKET_COMMISSIONS,
 } from "@/domain/profitability";
+import {
+  aggregateZoneSourceDiversity,
+  computeSpawnCapacity,
+} from "@/domain/profitability/spawn-density";
 import { ensureItemHydrated } from "@/ingestion/on-demand-hydrator";
 import { EverlookDBVariantAdapter } from "@/providers/everlookdb-variants";
 import type { MarketFaction } from "@/providers/types";
@@ -520,12 +524,19 @@ export async function getItemVariantDetail(
         }
       );
 
+      const spawnInfo = computeSpawnCapacity(
+        src.creature.spawnCount,
+        src.creature.respawnSecsMin,
+        src.creature.respawnSecsMax
+      );
+
       return {
         creatureId: src.creature.id,
         creatureName: src.creature.name,
         minLevel: src.creature.minLevel,
         maxLevel: src.creature.maxLevel,
         zoneName: src.creature.primaryZoneName,
+        spawnInfo,
         lootMethod: src.loot.lootMethod,
         baseDropRate,
         effectiveDropRate,
@@ -548,6 +559,17 @@ export async function getItemVariantDetail(
         b.variantEvPerKillCopper - a.variantEvPerKillCopper ||
         b.effectiveDropRate - a.effectiveDropRate
     );
+
+  const zoneDiversity = aggregateZoneSourceDiversity(
+    creatureSources.map((s) => ({
+      creatureId: s.creatureId,
+      creatureName: s.creatureName,
+      zoneName: s.zoneName,
+      dropRate: s.effectiveDropRate,
+      spawnCount: s.spawnInfo.spawnCount,
+      avgRespawnSecs: s.spawnInfo.avgRespawnSecs,
+    }))
+  );
 
   return {
     item,
@@ -576,6 +598,7 @@ export async function getItemVariantDetail(
     historyDaily,
     historyHourly,
     siblingVariants,
+    zoneDiversity,
     creatureSources,
   };
 }

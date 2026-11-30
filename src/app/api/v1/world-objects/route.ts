@@ -11,6 +11,12 @@ const querySchema = z.object({
   hourlyExpensesCopper: z.coerce.number().min(0).default(0),
   commissionOverride: z.coerce.number().min(0).max(0.95).optional(),
   objectKind: z.string().optional(),
+  minSpawns: z.coerce.number().int().min(0).optional(),
+  capKphBySpawns: z
+    .enum(["true", "false"])
+    .optional()
+    .transform((v) => v === "true"),
+  sortBy: z.enum(["egph_adjusted", "egph_gross", "spawns"]).optional(),
   search: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(200).default(100),
 });

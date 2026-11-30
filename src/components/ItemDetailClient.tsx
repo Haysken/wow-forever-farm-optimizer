@@ -2,11 +2,17 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, Bookmark, BookmarkCheck, Swords } from "lucide-react";
+import { ArrowLeft, Bookmark, BookmarkCheck, MapPin, Swords } from "lucide-react";
 import { EstimatedSalesSection } from "@/components/EstimatedSalesSection";
 import { PriceHistoryChart } from "@/components/PriceHistoryChart";
 import {
+  formatRespawnDuration,
+  type SpawnCapacityInfo,
+  type ZoneDiversitySummary,
+} from "@/domain/profitability/spawn-density";
+import {
   CONFIDENCE_BADGE,
+  SPAWN_DENSITY_BADGE,
   factionBadgeClass,
   formatCopperFull,
   formatCopperShort,
@@ -82,6 +88,7 @@ interface ItemDetailResponse {
     objectId: number;
     objectName: string;
     objectKind: string;
+    spawnInfo?: SpawnCapacityInfo;
     dropRate: number;
     avgQty: number;
     confidenceTier: ConfidenceTier;
@@ -98,6 +105,7 @@ interface ItemDetailResponse {
     confidenceTier: ConfidenceTier;
     source: string;
   }>;
+  zoneDiversity?: ZoneDiversitySummary[];
   historyHourly: Array<{
     ts: string;
     minCopper: number | null;
@@ -119,6 +127,7 @@ interface ItemDetailResponse {
     minLevel: number | null;
     maxLevel: number | null;
     zoneName: string | null;
+    spawnInfo?: SpawnCapacityInfo;
     lootMethod: string;
     dropRate: number;
     avgQty: number;
@@ -602,6 +611,7 @@ export function ItemDetailClient({
                 <tr>
                   <th className="px-3 py-2">Source</th>
                   <th className="px-3 py-2">Type</th>
+                  <th className="px-3 py-2 text-right">Spawns</th>
                   <th className="px-3 py-2 text-right">Drop Rate</th>
                   <th className="px-3 py-2 text-right">Avg Qty</th>
                   <th className="px-3 py-2 text-right">Est. EV / Node</th>
@@ -610,48 +620,64 @@ export function ItemDetailClient({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800/70">
-                {(data.worldObjectSources ?? []).map((obj) => (
-                  <tr key={`obj-${obj.objectId}`} className="hover:bg-emerald-500/[0.04]">
-                    <td className="px-3 py-2 font-semibold text-zinc-100">
-                      <a
-                        href={`https://everlookdb.com/object/${obj.objectId}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="hover:text-amber-300 hover:underline"
-                      >
-                        {obj.objectName}
-                      </a>
-                      <span className="ml-1.5 font-mono text-[10px] text-zinc-500">
-                        Obj #{obj.objectId}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2">
-                      <span className="rounded border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-300">
-                        {obj.objectKind}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2 text-right font-mono font-semibold text-zinc-100">
-                      {formatPercent(obj.dropRate)}
-                    </td>
-                    <td className="px-3 py-2 text-right font-mono text-zinc-300">
-                      {obj.avgQty.toFixed(2)}
-                    </td>
-                    <td className="px-3 py-2 text-right font-mono text-zinc-200">
-                      {formatCopperShort(obj.evPerNodeCopper)}
-                    </td>
-                    <td className="px-3 py-2 text-right font-mono font-bold text-amber-300">
-                      {formatCopperFull(obj.evPerHourCopper)}
-                    </td>
-                    <td className="px-3 py-2">
-                      <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                        EST
-                      </span>
-                      <span className="ml-1.5 text-[10px] text-zinc-500">
-                        {obj.source}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                {(data.worldObjectSources ?? []).map((obj) => {
+                  const sp = obj.spawnInfo;
+                  const density = SPAWN_DENSITY_BADGE[sp?.densityTier ?? "unknown"];
+                  return (
+                    <tr key={`obj-${obj.objectId}`} className="hover:bg-emerald-500/[0.04]">
+                      <td className="px-3 py-2 font-semibold text-zinc-100">
+                        <a
+                          href={`https://everlookdb.com/object/${obj.objectId}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="hover:text-amber-300 hover:underline"
+                        >
+                          {obj.objectName}
+                        </a>
+                        <span className="ml-1.5 font-mono text-[10px] text-zinc-500">
+                          Obj #{obj.objectId}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2">
+                        <span className="rounded border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-300">
+                          {obj.objectKind}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                        {sp && sp.spawnCount !== null ? (
+                          <span
+                            title={`${density.tooltip}${sp.maxKillsPerHour !== null ? ` · Max ~${sp.maxKillsPerHour}/hr` : ""}`}
+                            className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${density.className}`}
+                          >
+                            {sp.spawnCount.toLocaleString()} · {formatRespawnDuration(sp.avgRespawnSecs)}
+                          </span>
+                        ) : (
+                          <span className="text-zinc-600">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono font-semibold text-zinc-100">
+                        {formatPercent(obj.dropRate)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono text-zinc-300">
+                        {obj.avgQty.toFixed(2)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono text-zinc-200">
+                        {formatCopperShort(obj.evPerNodeCopper)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono font-bold text-amber-300">
+                        {formatCopperFull(obj.evPerHourCopper)}
+                      </td>
+                      <td className="px-3 py-2">
+                        <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                          EST
+                        </span>
+                        <span className="ml-1.5 text-[10px] text-zinc-500">
+                          {obj.source}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {(data.containerSources ?? []).map((cnt) => {
                   const cntRarity = getRarityMeta(cnt.quality);
                   return (
@@ -672,6 +698,7 @@ export function ItemDetailClient({
                           Container
                         </span>
                       </td>
+                      <td className="px-3 py-2 text-right font-mono text-zinc-500">—</td>
                       <td className="px-3 py-2 text-right font-mono font-semibold text-zinc-100">
                         {formatPercent(cnt.dropRate)}
                       </td>
@@ -689,6 +716,95 @@ export function ItemDetailClient({
                         <span className="ml-1.5 text-[10px] text-zinc-500">
                           {cnt.source}
                         </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Zone Spawn Diversity & Mob Quantity Summary */}
+      {data.zoneDiversity && data.zoneDiversity.length > 0 && (
+        <section className="overflow-hidden rounded-xl border border-sky-500/30 bg-[#12161f]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-4 py-3">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-semibold text-sky-200">
+                <MapPin className="h-4 w-4 text-sky-400" />
+                Best Zones by Mob Diversity &amp; Spawn Quantity ({data.zoneDiversity.length} zones)
+              </h2>
+              <p className="text-[11px] text-zinc-500">
+                Ranked by expected drops per full zone sweep (Σ spawns × drop rate) using Classic 1.12 world spawn counts (ESTIMATED)
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#0d1017] text-[10px] uppercase text-zinc-400">
+                <tr>
+                  <th className="px-3 py-2">Zone</th>
+                  <th className="px-3 py-2 text-right">Mob Diversity</th>
+                  <th className="px-3 py-2 text-right">Total Spawns</th>
+                  <th className="px-3 py-2 text-right">Weighted Drop</th>
+                  <th className="px-3 py-2 text-right">Est. Drops / Sweep</th>
+                  <th className="px-3 py-2">Dropping Mobs in Zone</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/70">
+                {data.zoneDiversity.slice(0, 15).map((z) => {
+                  const density = SPAWN_DENSITY_BADGE[z.densityTier];
+                  return (
+                    <tr key={z.zoneName} className="hover:bg-sky-500/[0.04]">
+                      <td className="px-3 py-2 font-semibold text-zinc-100 whitespace-nowrap">
+                        {z.zoneName}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono text-zinc-300 whitespace-nowrap">
+                        {z.distinctCreatureTypes}{" "}
+                        {z.distinctCreatureTypes === 1 ? "mob" : "mobs"}
+                      </td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                        {z.totalSpawnsInZone > 0 ? (
+                          <span
+                            title={density.tooltip}
+                            className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${density.className}`}
+                          >
+                            {z.totalSpawnsInZone.toLocaleString()} ({density.label})
+                          </span>
+                        ) : (
+                          <span className="text-zinc-600">Unknown</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono text-zinc-300">
+                        {formatPercent(z.weightedAvgDropRate)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono font-bold text-sky-300">
+                        {z.totalSpawnsInZone > 0
+                          ? z.expectedDropsPerSweep.toFixed(2)
+                          : "—"}
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="flex flex-wrap gap-1.5">
+                          {z.mobs.slice(0, 6).map((m) => (
+                            <Link
+                              key={m.creatureId}
+                              href={`/creatures/${m.creatureId}?marketId=${encodeURIComponent(marketId)}&kph=${killsPerHour}`}
+                              className="rounded border border-zinc-700/80 bg-[#0d1016] px-1.5 py-0.5 text-[10px] text-zinc-300 hover:border-amber-500/50 hover:text-amber-200"
+                            >
+                              {m.creatureName}{" "}
+                              <span className="font-mono text-zinc-500">
+                                ({m.spawnCount !== null ? `${m.spawnCount}×` : "?"} ·{" "}
+                                {formatPercent(m.dropRate, 1)})
+                              </span>
+                            </Link>
+                          ))}
+                          {z.mobs.length > 6 && (
+                            <span className="text-[10px] text-zinc-500">
+                              +{z.mobs.length - 6} more
+                            </span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -734,6 +850,7 @@ export function ItemDetailClient({
                 <th className="px-3 py-2.5">Creature</th>
                 <th className="px-3 py-2.5">Level</th>
                 <th className="px-3 py-2.5">Zone</th>
+                <th className="px-3 py-2.5 text-right">Spawns</th>
                 <th className="px-3 py-2.5 text-right">Drop Rate</th>
                 <th className="px-3 py-2.5 text-right">Gold / Kill (Total)</th>
                 <th className="px-3 py-2.5 text-right">Gold / Hour (Total)</th>
@@ -744,7 +861,7 @@ export function ItemDetailClient({
               {creatureSources.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={8}
                     className="px-4 py-8 text-center text-zinc-500"
                   >
                     No synced creature loot tables drop this item yet.
@@ -753,6 +870,8 @@ export function ItemDetailClient({
               ) : (
                 creatureSources.map((src) => {
                   const conf = CONFIDENCE_BADGE[src.confidenceTier];
+                  const sp = src.spawnInfo;
+                  const density = SPAWN_DENSITY_BADGE[sp?.densityTier ?? "unknown"];
                   return (
                     <tr
                       key={`${src.creatureId}-${src.lootMethod}`}
@@ -774,6 +893,18 @@ export function ItemDetailClient({
                       </td>
                       <td className="px-3 py-2.5 text-zinc-300">
                         {src.zoneName ?? "—"}
+                      </td>
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        {sp && sp.spawnCount !== null ? (
+                          <span
+                            title={`${density.tooltip}${sp.maxKillsPerHour !== null ? ` · Max ~${sp.maxKillsPerHour} kills/hr` : ""}`}
+                            className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${density.className}`}
+                          >
+                            {sp.spawnCount.toLocaleString()} · {formatRespawnDuration(sp.avgRespawnSecs)}
+                          </span>
+                        ) : (
+                          <span className="text-zinc-600">—</span>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono font-semibold text-zinc-100">
                         {formatPercent(src.dropRate)}

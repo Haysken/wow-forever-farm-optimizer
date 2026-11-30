@@ -21,6 +21,11 @@ import {
   normalizeExcludedClassifications,
   type CategoryDropSummary,
 } from "@/domain/profitability/ranking-filters";
+import {
+  computeEffectiveKph,
+  computeSpawnCapacity,
+  type SpawnCapacityInfo,
+} from "@/domain/profitability/spawn-density";
 import { TtlCache } from "@/lib/cache";
 import type { ConfidenceTier, MarketFaction } from "@/providers/types";
 
@@ -62,6 +67,8 @@ export interface RankingQueryOptions {
   minEgphCopper?: number;
   allowedConfidenceTiers?: ConfidenceTier[];
   excludeClassifications?: string[];
+  minSpawns?: number;
+  capKphBySpawns?: boolean;
   search?: string;
   sortBy?:
     | "egph_adjusted"
@@ -70,7 +77,8 @@ export interface RankingQueryOptions {
     | "best_item_value"
     | "drop_rate"
     | "liquidity"
-    | "price_trend";
+    | "price_trend"
+    | "spawns";
   limit?: number;
   offset?: number;
 }
@@ -84,6 +92,8 @@ export interface RankedCreatureRow {
   creatureType: string | null;
   classification: string;
   zoneName: string | null;
+  spawnInfo: SpawnCapacityInfo;
+  effectiveKph: number;
   profitability: CreatureProfitabilityResult;
   bestDropTrend7dPct: number | null;
   activeCategory: string | null;
@@ -473,6 +483,17 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
     if (isClassificationExcluded(creature.classification, excludedClassifications)) {
       continue;
     }
+    const spawnInfo = computeSpawnCapacity(
+      creature.spawnCount,
+      creature.respawnSecsMin,
+      creature.respawnSecsMax
+    );
+    if (
+      options.minSpawns !== undefined &&
+      (spawnInfo.spawnCount === null || spawnInfo.spawnCount < options.minSpawns)
+    ) {
+      continue;
+    }
     if (zoneLower && (creature.primaryZoneName ?? "").toLowerCase() !== zoneLower) {
       continue;
     }
@@ -526,21 +547,30 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
       continue;
     }
 
-    // Exact linear scaling from reference K=1000, E=0 to user (K, E)
+    // Exact linear scaling from reference K=1000, E=0 to effective KPH (optionally capped by spawn/respawn limit)
+    const effectiveKph = computeEffectiveKph(
+      K,
+      spawnInfo,
+      Boolean(options.capKphBySpawns)
+    );
     const egphLiquidityAdjustedCopper = Math.round(
-      (baseProfitAt1000Kph.egphLiquidityAdjustedCopper / 1000) * K - E
+      (baseProfitAt1000Kph.egphLiquidityAdjustedCopper / 1000) * effectiveKph - E
     );
     const egphGrossEvCopper = Math.round(
-      (baseProfitAt1000Kph.egphGrossEvCopper / 1000) * K - E
+      (baseProfitAt1000Kph.egphGrossEvCopper / 1000) * effectiveKph - E
     );
-    const egpkLiquidityAdjustedCopper = Math.round(egphLiquidityAdjustedCopper / K);
-    const egpkGrossEvCopper = Math.round(egphGrossEvCopper / K);
+    const egpkLiquidityAdjustedCopper = Math.round(
+      egphLiquidityAdjustedCopper / Math.max(effectiveKph, 0.01)
+    );
+    const egpkGrossEvCopper = Math.round(
+      egphGrossEvCopper / Math.max(effectiveKph, 0.01)
+    );
 
     const categoryEgphAdjustedCopper = catSummary
-      ? Math.round(catSummary.categoryAdjEvPerKillCopper * K)
+      ? Math.round(catSummary.categoryAdjEvPerKillCopper * effectiveKph)
       : null;
     const categoryEgphGrossCopper = catSummary
-      ? Math.round(catSummary.categoryGrossEvPerKillCopper * K)
+      ? Math.round(catSummary.categoryGrossEvPerKillCopper * effectiveKph)
       : null;
 
     const effectiveEgphForMinFilter =
@@ -567,11 +597,11 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
       egpkLiquidityAdjustedCopper,
       egpkGrossEvCopper,
       unknownLiquidityEvPerHourCopper: Math.round(
-        (baseProfitAt1000Kph.unknownLiquidityEvPerHourCopper / 1000) * K
+        (baseProfitAt1000Kph.unknownLiquidityEvPerHourCopper / 1000) * effectiveKph
       ),
       appliedParams: {
         ...baseProfitAt1000Kph.appliedParams,
-        killsPerHour: K,
+        killsPerHour: effectiveKph,
         hourlyExpensesCopper: E,
       },
     };
@@ -584,6 +614,8 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
       creatureType: creature.creatureType,
       classification: creature.classification,
       zoneName: creature.primaryZoneName,
+      spawnInfo,
+      effectiveKph,
       profitability,
       bestDropTrend7dPct,
       activeCategory: options.itemCategory?.trim() || null,
@@ -622,6 +654,12 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
         );
       case "price_trend":
         return (b.bestDropTrend7dPct ?? -9999) - (a.bestDropTrend7dPct ?? -9999);
+      case "spawns":
+        return (
+          (b.spawnInfo.spawnCount ?? -1) - (a.spawnInfo.spawnCount ?? -1) ||
+          b.profitability.egphLiquidityAdjustedCopper -
+            a.profitability.egphLiquidityAdjustedCopper
+        );
       case "egph_adjusted":
       default:
         return (

@@ -18,6 +18,11 @@ import {
   evaluateMarketLiquidity,
   type CreatureProfitabilityResult,
 } from "@/domain/profitability";
+import {
+  aggregateZoneSourceDiversity,
+  computeSpawnCapacity,
+  type SpawnCapacityInfo,
+} from "@/domain/profitability/spawn-density";
 import { ForeverAHMarketAdapter } from "@/providers/forever-ah-market";
 import type { MarketFaction } from "@/providers/types";
 
@@ -153,8 +158,15 @@ export async function getCreatureDetail(
     });
   }
 
+  const spawnInfo = computeSpawnCapacity(
+    creature.spawnCount,
+    creature.respawnSecsMin,
+    creature.respawnSecsMax
+  );
+
   return {
     creature,
+    spawnInfo,
     market,
     spawns,
     profitability,
@@ -422,6 +434,7 @@ export async function getItemDetail(
     minLevel: number | null;
     maxLevel: number | null;
     zoneName: string | null;
+    spawnInfo: SpawnCapacityInfo;
     lootMethod: string;
     dropRate: number;
     avgQty: number;
@@ -453,6 +466,11 @@ export async function getItemDetail(
       }
     );
     const matchingItem = prof.items.find((i) => i.itemId === itemId);
+    const spawnInfo = computeSpawnCapacity(
+      src.creature.spawnCount,
+      src.creature.respawnSecsMin,
+      src.creature.respawnSecsMax
+    );
 
     creatureSources.push({
       creatureId: src.creature.id,
@@ -460,6 +478,7 @@ export async function getItemDetail(
       minLevel: src.creature.minLevel,
       maxLevel: src.creature.maxLevel,
       zoneName: src.creature.primaryZoneName,
+      spawnInfo,
       lootMethod: src.loot.lootMethod,
       dropRate: Number(src.loot.dropRate),
       avgQty: Number(src.loot.avgQty),
@@ -479,6 +498,17 @@ export async function getItemDetail(
     (a, b) => b.totalEgphCopper - a.totalEgphCopper || b.dropRate - a.dropRate
   );
 
+  const zoneDiversity = aggregateZoneSourceDiversity(
+    creatureSources.map((s) => ({
+      creatureId: s.creatureId,
+      creatureName: s.creatureName,
+      zoneName: s.zoneName,
+      dropRate: s.dropRate,
+      spawnCount: s.spawnInfo.spawnCount,
+      avgRespawnSecs: s.spawnInfo.avgRespawnSecs,
+    }))
+  );
+
   const [variants, nonCreature] = await Promise.all([
     getItemVariantsSummary(itemId, item.vendorSellCopper),
     getNonCreatureSourcesForItem(
@@ -496,6 +526,7 @@ export async function getItemDetail(
     variants,
     worldObjectSources: nonCreature.worldObjectSources,
     containerSources: nonCreature.containerSources,
+    zoneDiversity,
     historyHourly: historyHourly.map((p) => ({
       ts: p.bucketTs.toISOString(),
       minCopper: p.minCopper,

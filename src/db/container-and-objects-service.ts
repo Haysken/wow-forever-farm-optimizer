@@ -7,6 +7,11 @@ import {
   type CreatureProfitabilityResult,
   type LootDropInput,
 } from "@/domain/profitability";
+import {
+  computeEffectiveKph,
+  computeSpawnCapacity,
+  type SpawnCapacityInfo,
+} from "@/domain/profitability/spawn-density";
 import type { MarketFaction } from "@/providers/types";
 
 /**
@@ -170,10 +175,16 @@ export async function getNonCreatureSourcesForItem(
       const dropRate = Number(r.loot.dropRate);
       const avgQty = Number(r.loot.avgQty);
       const evPerNodeCopper = Math.round(dropRate * avgQty * unitNet);
+      const spawnInfo = computeSpawnCapacity(
+        r.obj.spawnCount,
+        r.obj.respawnSecsMin,
+        r.obj.respawnSecsMax
+      );
       return {
         objectId: r.obj.id,
         objectName: r.obj.name,
         objectKind: r.obj.objectKind,
+        spawnInfo,
         dropRate,
         avgQty,
         confidenceTier: r.loot.confidenceTier,
@@ -182,7 +193,12 @@ export async function getNonCreatureSourcesForItem(
         evPerHourCopper: Math.round(evPerNodeCopper * nodesPerHour),
       };
     })
-    .sort((a, b) => b.dropRate - a.dropRate || a.objectName.localeCompare(b.objectName));
+    .sort(
+      (a, b) =>
+        b.dropRate - a.dropRate ||
+        (b.spawnInfo.spawnCount ?? 0) - (a.spawnInfo.spawnCount ?? 0) ||
+        a.objectName.localeCompare(b.objectName)
+    );
 
   const containerSources = containerRows
     .map((r) => ({
@@ -204,6 +220,8 @@ export interface RankedWorldObjectRow {
   objectId: number;
   objectName: string;
   objectKind: string;
+  spawnInfo: SpawnCapacityInfo;
+  effectiveNodesPerHour: number;
   profitability: CreatureProfitabilityResult;
 }
 
@@ -218,6 +236,9 @@ export async function computeWorldObjectRankings(options: {
   hourlyExpensesCopper?: number;
   commissionOverride?: number;
   objectKind?: string;
+  minSpawns?: number;
+  capKphBySpawns?: boolean;
+  sortBy?: "egph_adjusted" | "egph_gross" | "spawns";
   search?: string;
   limit?: number;
 }): Promise<{
@@ -335,6 +356,19 @@ export async function computeWorldObjectRankings(options: {
 
   for (const { obj, loot } of byObj.values()) {
     if (kindFilter && obj.objectKind.toLowerCase() !== kindFilter) continue;
+
+    const spawnInfo = computeSpawnCapacity(
+      obj.spawnCount,
+      obj.respawnSecsMin,
+      obj.respawnSecsMax
+    );
+
+    if (options.minSpawns !== undefined && options.minSpawns > 0) {
+      if (spawnInfo.spawnCount === null || spawnInfo.spawnCount < options.minSpawns) {
+        continue;
+      }
+    }
+
     if (searchLower) {
       const nameHit = obj.name.toLowerCase().includes(searchLower);
       const itemHit = loot.some(
@@ -344,6 +378,12 @@ export async function computeWorldObjectRankings(options: {
       );
       if (!nameHit && !itemHit) continue;
     }
+
+    const effectiveNodesPerHour = computeEffectiveKph(
+      Math.max(1, options.nodesPerHour),
+      spawnInfo,
+      Boolean(options.capKphBySpawns)
+    );
 
     const profitability = calculateCreatureProfitability(
       {
@@ -355,7 +395,7 @@ export async function computeWorldObjectRankings(options: {
         loot,
       },
       {
-        killsPerHour: Math.max(1, options.nodesPerHour),
+        killsPerHour: effectiveNodesPerHour,
         hourlyExpensesCopper: options.hourlyExpensesCopper ?? 0,
         marketFaction,
         commissionRate,
@@ -367,26 +407,47 @@ export async function computeWorldObjectRankings(options: {
 
     const dedupeKey = `${obj.objectKind}:${obj.name.toLowerCase()}`;
     const existing = bestByName.get(dedupeKey);
-    if (
+    const shouldReplace =
       !existing ||
       profitability.egphLiquidityAdjustedCopper >
-        existing.profitability.egphLiquidityAdjustedCopper
-    ) {
+        existing.profitability.egphLiquidityAdjustedCopper ||
+      (profitability.egphLiquidityAdjustedCopper ===
+        existing.profitability.egphLiquidityAdjustedCopper &&
+        (spawnInfo.spawnCount ?? 0) > (existing.spawnInfo.spawnCount ?? 0));
+
+    if (shouldReplace) {
       bestByName.set(dedupeKey, {
         objectId: obj.id,
         objectName: obj.name,
         objectKind: obj.objectKind,
+        spawnInfo,
+        effectiveNodesPerHour,
         profitability,
       });
     }
   }
 
-  const evaluated = Array.from(bestByName.values()).sort(
-    (a, b) =>
+  const evaluated = Array.from(bestByName.values()).sort((a, b) => {
+    if (options.sortBy === "spawns") {
+      return (
+        (b.spawnInfo.spawnCount ?? -1) - (a.spawnInfo.spawnCount ?? -1) ||
+        b.profitability.egphLiquidityAdjustedCopper -
+          a.profitability.egphLiquidityAdjustedCopper
+      );
+    }
+    if (options.sortBy === "egph_gross") {
+      return (
+        b.profitability.egphGrossEvCopper - a.profitability.egphGrossEvCopper ||
+        b.profitability.egphLiquidityAdjustedCopper -
+          a.profitability.egphLiquidityAdjustedCopper
+      );
+    }
+    return (
       b.profitability.egphLiquidityAdjustedCopper -
         a.profitability.egphLiquidityAdjustedCopper ||
       b.profitability.egphGrossEvCopper - a.profitability.egphGrossEvCopper
-  );
+    );
+  });
 
   const limit = Math.min(200, Math.max(1, options.limit ?? 100));
   return {

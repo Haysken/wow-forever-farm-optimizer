@@ -3,6 +3,7 @@ export * from "./probabilities";
 export * from "./liquidity";
 export * from "./engine";
 export * from "./simulator";
+export * from "./spawn-density";
 
 export function formatCopper(copper: number): string {
   const sign = copper < 0 ? "-" : "";

@@ -1,6 +1,9 @@
+import { Readable } from "node:stream";
+import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
   classifyWorldObjectKind,
+  parseCmangosGzipDump,
   parseSqlValueTuples,
   resolveCmangosLootEntry,
   type CmangosLootRow,
@@ -77,5 +80,37 @@ describe("cmangos-loot-parser", () => {
     expect(classifyWorldObjectKind("Rich Thorium Vein")).toBe("vein");
     expect(classifyWorldObjectKind("Black Lotus")).toBe("herb");
     expect(classifyWorldObjectKind("Solid Chest")).toBe("chest");
+  });
+
+  it("aggregates creature and gameobject spawns across direct rows, spawn_entry, and spawn_group tables", async () => {
+    const sqlDump = [
+      // Direct spawn for #5431 (guid 100, respawn 300-300) and placeholder guids 200 & 201 (id=0, respawn 240-360)
+      "INSERT INTO `creature` VALUES (100,5431,1,1,0,0,0,0,300,300,5,1),(200,0,0,1,0,0,0,0,240,360,5,1),(201,0,0,1,0,0,0,0,240,360,5,1);",
+      "INSERT INTO `creature_spawn_entry` VALUES (200,5431);",
+      // Shared spawn group 249 (Type=0 creature) mapping guid 201 to Scorpok Stinger #5988
+      "INSERT INTO `spawn_group` VALUES (249,'Blasted Lands Fauna',0,0,0,0,0,0),(10,'Shared Vein',1,0,0,0,0,0);",
+      "INSERT INTO `spawn_group_entry` VALUES (249,5988,0,0,0),(10,2744,0,0,0);",
+      "INSERT INTO `spawn_group_spawn` VALUES (249,201,-1,0),(10,501,-1,0);",
+      // Gameobject direct + gameobject_spawn_entry + spawn_group
+      "INSERT INTO `gameobject` VALUES (500,2744,1,1,0,0,0,0,0,0,0,0,600,600),(501,0,1,1,0,0,0,0,0,0,0,0,600,600),(502,0,1,1,0,0,0,0,0,0,0,0,600,600);",
+      "INSERT INTO `gameobject_spawn_entry` VALUES (502,2744);",
+    ].join("\n");
+
+    const parsed = await parseCmangosGzipDump(Readable.from([gzipSync(sqlDump)]));
+    expect(parsed.creatureSpawns.get(5431)).toEqual({
+      spawnCount: 2,
+      respawnSecsMin: 270,
+      respawnSecsMax: 330,
+    });
+    expect(parsed.creatureSpawns.get(5988)).toEqual({
+      spawnCount: 1,
+      respawnSecsMin: 240,
+      respawnSecsMax: 360,
+    });
+    expect(parsed.worldObjectSpawns.get(2744)).toEqual({
+      spawnCount: 3,
+      respawnSecsMin: 600,
+      respawnSecsMax: 600,
+    });
   });
 });

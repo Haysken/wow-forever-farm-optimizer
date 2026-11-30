@@ -227,7 +227,7 @@ describe("calculateCreatureProfitability (Core EGPH Engine)", () => {
     expect(res.items[0]?.liquidity.sellingProbability).toBeNull();
   });
 
-  it("values tradeable quest-class items (e.g. Scorpok Pincer) and high-demand gray items on AH while keeping soulbound quest items at 0c", () => {
+  it("values freely-dropping tradeable quest-class items (e.g. Scorpok Pincer) and high-demand gray items on AH while valuing quest-conditional (Evoroot/Twilight Lexicon) & soulbound quest drops at 0c", () => {
     const creature: CreatureProfitInput = {
       creatureId: 5988,
       creatureName: "Scorpok Stinger",
@@ -235,13 +235,13 @@ describe("calculateCreatureProfitability (Core EGPH Engine)", () => {
       rawCoinMaxCopper: 0,
       rawCoinSource: null,
       loot: [
-        // Tradeable Quest-class drop with real live AH market
+        // Tradeable Quest-class drop with positive drop chance (freely farmable)
         makeLoot({
           itemId: 8393,
           itemName: "Scorpok Pincer",
           quality: 1,
           bindType: "none",
-          isQuestOnly: true,
+          isQuestOnly: false,
           vendorSellCopper: 0,
           dropRate: 0.4,
           clearingPriceCopper: 6_500,
@@ -259,6 +259,19 @@ describe("calculateCreatureProfitability (Core EGPH Engine)", () => {
           clearingPriceCopper: 2_000,
           availableQty: 200,
           estimatedSoldPerDay: 80,
+        }),
+        // Quest-conditional one-time drop (ChanceOrQuestChance < 0, e.g. Evoroot / Twilight Lexicon) -> 0c even if listed on AH!
+        makeLoot({
+          itemId: 11242,
+          itemName: "Evoroot",
+          quality: 1,
+          bindType: "none",
+          isQuestOnly: true,
+          vendorSellCopper: 0,
+          dropRate: 1.0,
+          clearingPriceCopper: 18_800,
+          availableQty: 52,
+          estimatedSoldPerDay: 54,
         }),
         // Soulbound quest drop -> always 0c
         makeLoot({
@@ -283,11 +296,14 @@ describe("calculateCreatureProfitability (Core EGPH Engine)", () => {
 
     const pincer = res.items.find((i) => i.itemId === 8393);
     const gray = res.items.find((i) => i.itemId === 5134);
+    const evoroot = res.items.find((i) => i.itemId === 11242);
     const soulbound = res.items.find((i) => i.itemId === 9999);
 
     expect(pincer?.liquidationChannel).toBe("auction_house");
     expect(pincer?.expectedGrossEvPerKillCopper).toBeCloseTo(0.4 * 6_500 * 0.95, 2);
     expect(gray?.liquidationChannel).toBe("auction_house");
+    expect(evoroot?.liquidationChannel).toBe("none");
+    expect(evoroot?.expectedGrossEvPerKillCopper).toBe(0);
     expect(soulbound?.liquidationChannel).toBe("none");
     expect(soulbound?.expectedGrossEvPerKillCopper).toBe(0);
   });

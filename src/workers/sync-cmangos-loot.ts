@@ -1,5 +1,5 @@
 import { Readable } from "node:stream";
-import { eq, sql } from "drizzle-orm";
+import { eq, notInArray, sql } from "drizzle-orm";
 import { loadLocalEnv } from "@/lib/env";
 import { truncateError } from "@/lib/cache";
 
@@ -65,39 +65,33 @@ export async function runCmangosLootSync(options: {
       `[sync:loot:cmangos] Parsed ${dump.creatures.size} creatures, ${dump.creatureLoot.size} creature loot entries, ${dump.itemLoot.size} containers, ${dump.worldObjects.size} world objects.`
     );
 
-    const [itemRows, creatureRows, activeAhItemRows, higherPriorityLootRows] =
-      await Promise.all([
-        db
-          .select({
-            id: schema.items.id,
-            bindType: schema.items.bindType,
-            quality: schema.items.quality,
-          })
-          .from(schema.items),
-        db
-          .select({
-            id: schema.creatures.id,
-            rawCoinMinCopper: schema.creatures.rawCoinMinCopper,
-            healthMin: schema.creatures.healthMin,
-          })
-          .from(schema.creatures),
-        db
-          .selectDistinct({ itemId: schema.itemMarketSnapshots.itemId })
-          .from(schema.itemMarketSnapshots)
-          .where(eq(schema.itemMarketSnapshots.priceStatus, "ACTUAL")),
-        db
-          .select({
-            creatureId: schema.creatureLootResolved.creatureId,
-            itemId: schema.creatureLootResolved.itemId,
-            lootMethod: schema.creatureLootResolved.lootMethod,
-            confidenceTier: schema.creatureLootResolved.confidenceTier,
-          })
-          .from(schema.creatureLootResolved),
-      ]);
+    const [itemRows, creatureRows, higherPriorityLootRows] = await Promise.all([
+      db
+        .select({
+          id: schema.items.id,
+          bindType: schema.items.bindType,
+          quality: schema.items.quality,
+        })
+        .from(schema.items),
+      db
+        .select({
+          id: schema.creatures.id,
+          rawCoinMinCopper: schema.creatures.rawCoinMinCopper,
+          healthMin: schema.creatures.healthMin,
+        })
+        .from(schema.creatures),
+      db
+        .select({
+          creatureId: schema.creatureLootResolved.creatureId,
+          itemId: schema.creatureLootResolved.itemId,
+          lootMethod: schema.creatureLootResolved.lootMethod,
+          confidenceTier: schema.creatureLootResolved.confidenceTier,
+        })
+        .from(schema.creatureLootResolved),
+    ]);
 
     const itemById = new Map(itemRows.map((r) => [r.id, r]));
     const creatureById = new Map(creatureRows.map((r) => [r.id, r]));
-    const activeAhItems = new Set(activeAhItemRows.map((r) => r.itemId));
 
     // Preserve any existing VERIFIED or OBSERVED WoW Forever drop entries!
     const protectedResolvedKeys = new Set<string>();
@@ -107,7 +101,7 @@ export async function runCmangosLootSync(options: {
       }
     }
 
-    // 1. Backfill missing rawCoin & health on creatures
+    // 1. Backfill missing rawCoin & health + sync Classic 1.12 spawnCount & respawn timers on creatures
     let creaturesBackfilledMeta = 0;
     const metaUpdates: Array<{
       id: number;
@@ -115,6 +109,9 @@ export async function runCmangosLootSync(options: {
       maxHealth: number | null;
       minGold: number | null;
       maxGold: number | null;
+      spawnCount: number | null;
+      respawnSecsMin: number | null;
+      respawnSecsMax: number | null;
     }> = [];
 
     for (const [entry, meta] of dump.creatures.entries()) {
@@ -122,13 +119,17 @@ export async function runCmangosLootSync(options: {
       if (!existing) continue;
       const needsCoin = existing.rawCoinMinCopper === null && meta.minGold !== null;
       const needsHealth = existing.healthMin === null && meta.minHealth !== null;
-      if (needsCoin || needsHealth) {
+      const sp = dump.creatureSpawns.get(entry);
+      if (needsCoin || needsHealth || sp) {
         metaUpdates.push({
           id: entry,
           minHealth: needsHealth ? meta.minHealth : null,
           maxHealth: needsHealth ? meta.maxHealth : null,
           minGold: needsCoin ? meta.minGold : null,
           maxGold: needsCoin ? meta.maxGold : null,
+          spawnCount: sp?.spawnCount ?? null,
+          respawnSecsMin: sp?.respawnSecsMin ?? null,
+          respawnSecsMax: sp?.respawnSecsMax ?? null,
         });
       }
     }
@@ -145,6 +146,13 @@ export async function runCmangosLootSync(options: {
                 rawCoinMinCopper: u.minGold,
                 rawCoinMaxCopper: u.maxGold ?? u.minGold,
                 rawCoinSource: "cmangos_classic_db",
+              }
+            : {}),
+          ...(u.spawnCount !== null
+            ? {
+                spawnCount: u.spawnCount,
+                respawnSecsMin: u.respawnSecsMin,
+                respawnSecsMax: u.respawnSecsMax,
               }
             : {}),
           updatedAt: new Date(),
@@ -179,10 +187,11 @@ export async function runCmangosLootSync(options: {
           continue;
         }
 
-        // Tradeable quest items actively listed on the AH (e.g. Scorpok Pincer) are NOT quest-only!
-        const isQuestOnly =
-          item.bindType === "quest" ||
-          (drop.isQuestFlagged && !activeAhItems.has(drop.itemId));
+        // Quest-conditional drops (ChanceOrQuestChance < 0, e.g. Twilight Lexicon, Ruined Tome)
+        // require an active one-time quest and are NOT freely farmable -> always mark isQuestOnly=true.
+        // Freely farmable Quest-class items (Scorpok Pincer, Vulture Gizzard, Nostro's Compendium)
+        // have positive ChanceOrQuestChance (drop.isQuestFlagged === false) and bindType === "none".
+        const isQuestOnly = item.bindType === "quest" || drop.isQuestFlagged;
 
         creatureIdsWithLoot.add(creatureId);
         resolvedBatch.push({
@@ -290,18 +299,22 @@ export async function runCmangosLootSync(options: {
       }).filter((d) => {
         const item = itemById.get(d.itemId);
         if (!item) return false;
-        // Skip purely quest-locked world objects unless the drop trades on AH
-        if (item.bindType === "quest") return false;
-        if (d.isQuestFlagged && !activeAhItems.has(d.itemId)) return false;
+        // Exclude ALL quest-conditional world objects (ChanceOrQuestChance < 0, e.g. Evoroot #164798)
+        // and soulbound quest items — they are NOT freely farmable in the open world!
+        if (item.bindType === "quest" || d.isQuestFlagged) return false;
         return true;
       });
 
       if (drops.length === 0) continue;
+      const objSpawns = dump.worldObjectSpawns.get(obj.entry);
 
       validWorldObjects.push({
         id: obj.entry,
         name: obj.name,
         objectKind: obj.objectKind,
+        spawnCount: objSpawns?.spawnCount ?? null,
+        respawnSecsMin: objSpawns?.respawnSecsMin ?? null,
+        respawnSecsMax: objSpawns?.respawnSecsMax ?? null,
         source: "cmangos_classic_db",
         updatedAt: now,
       });
@@ -321,6 +334,14 @@ export async function runCmangosLootSync(options: {
       }
     }
 
+    // Remove previously-ingested quest-only world objects (e.g. Evoroot #164798) cleanly
+    const validObjIds = validWorldObjects.map((o) => o.id);
+    if (validObjIds.length > 0) {
+      await db
+        .delete(schema.worldObjects)
+        .where(notInArray(schema.worldObjects.id, validObjIds));
+    }
+
     for (let i = 0; i < validWorldObjects.length; i += 400) {
       const chunk = validWorldObjects.slice(i, i + 400);
       await db
@@ -331,6 +352,9 @@ export async function runCmangosLootSync(options: {
           set: {
             name: sql`excluded.name`,
             objectKind: sql`excluded.object_kind`,
+            spawnCount: sql`excluded.spawn_count`,
+            respawnSecsMin: sql`excluded.respawn_secs_min`,
+            respawnSecsMax: sql`excluded.respawn_secs_max`,
             updatedAt: now,
           },
         });
