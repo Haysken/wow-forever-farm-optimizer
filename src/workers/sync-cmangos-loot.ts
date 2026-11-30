@@ -27,7 +27,9 @@ export async function runCmangosLootSync(options: {
 } = {}): Promise<{
   creaturesWithLoot: number;
   creatureLootRowsUpserted: number;
+  pickpocketLootRowsUpserted: number;
   creaturesBackfilledMeta: number;
+  containerMoneyItemsUpdated: number;
   containerLootRowsUpserted: number;
   worldObjectsUpserted: number;
   worldObjectLootRowsUpserted: number;
@@ -242,13 +244,95 @@ export async function runCmangosLootSync(options: {
         });
     }
 
-    // 3. Upsert container / clam loot (`item_container_loot`)
+    // 2b. Resolve and upsert pickpocket loot tables (`loot_method = 'pickpocket'`)
+    let pickpocketLootRowsUpserted = 0;
+    const pickpocketBatch: Array<typeof schema.creatureLootResolved.$inferInsert> = [];
+
+    for (const [creatureId, meta] of dump.creatures.entries()) {
+      if (!creatureById.has(creatureId) || meta.pickpocketLootId <= 0) continue;
+      const rawRows = dump.pickpocketLoot.get(meta.pickpocketLootId);
+      if (!rawRows || rawRows.length === 0) continue;
+
+      const resolvedDrops = resolveCmangosLootEntry(rawRows, dump.referenceLoot, {
+        maxReferenceSize: 65,
+        minEffectiveRate: 0.001,
+      });
+
+      for (const drop of resolvedDrops) {
+        const item = itemById.get(drop.itemId);
+        if (!item) continue;
+        if (item.bindType === "quest" || drop.isQuestFlagged) continue;
+
+        const key = `${creatureId}:${drop.itemId}:pickpocket`;
+        if (protectedResolvedKeys.has(key)) continue;
+
+        pickpocketBatch.push({
+          creatureId,
+          itemId: drop.itemId,
+          lootMethod: "pickpocket",
+          dropRate: drop.dropRate.toFixed(8),
+          minQty: drop.minQty,
+          maxQty: drop.maxQty,
+          avgQty: drop.avgQty.toFixed(4),
+          avgQtyIsAssumed: false,
+          sampleSize: null,
+          reporterCount: null,
+          ciLow: null,
+          ciHigh: null,
+          confidenceTier: "ESTIMATED",
+          source: "cmangos_classic_db",
+          isQuestOnly: false,
+          resolvedAt: now,
+        });
+      }
+    }
+
+    for (let i = 0; i < pickpocketBatch.length; i += 500) {
+      const chunk = pickpocketBatch.slice(i, i + 500);
+      await db
+        .insert(schema.creatureLootResolved)
+        .values(chunk)
+        .onConflictDoUpdate({
+          target: [
+            schema.creatureLootResolved.creatureId,
+            schema.creatureLootResolved.itemId,
+            schema.creatureLootResolved.lootMethod,
+          ],
+          set: {
+            dropRate: sql`CASE WHEN ${schema.creatureLootResolved.confidenceTier} IN ('VERIFIED', 'OBSERVED') THEN ${schema.creatureLootResolved.dropRate} ELSE excluded.drop_rate END`,
+            minQty: sql`CASE WHEN ${schema.creatureLootResolved.confidenceTier} IN ('VERIFIED', 'OBSERVED') THEN ${schema.creatureLootResolved.minQty} ELSE excluded.min_qty END`,
+            maxQty: sql`CASE WHEN ${schema.creatureLootResolved.confidenceTier} IN ('VERIFIED', 'OBSERVED') THEN ${schema.creatureLootResolved.maxQty} ELSE excluded.max_qty END`,
+            avgQty: sql`CASE WHEN ${schema.creatureLootResolved.confidenceTier} IN ('VERIFIED', 'OBSERVED') THEN ${schema.creatureLootResolved.avgQty} ELSE excluded.avg_qty END`,
+            isQuestOnly: sql`CASE WHEN ${schema.creatureLootResolved.confidenceTier} IN ('VERIFIED', 'OBSERVED') THEN ${schema.creatureLootResolved.isQuestOnly} ELSE excluded.is_quest_only END`,
+            source: sql`CASE WHEN ${schema.creatureLootResolved.confidenceTier} IN ('VERIFIED', 'OBSERVED') THEN ${schema.creatureLootResolved.source} ELSE excluded.source END`,
+            resolvedAt: sql`CASE WHEN ${schema.creatureLootResolved.confidenceTier} IN ('VERIFIED', 'OBSERVED') THEN ${schema.creatureLootResolved.resolvedAt} ELSE excluded.resolved_at END`,
+          },
+        });
+      pickpocketLootRowsUpserted += chunk.length;
+    }
+
+    // 3a. Backfill container raw money loot (Junkboxes, Fat Sack of Coins, Lockboxes, Trunks)
+    let containerMoneyItemsUpdated = 0;
+    for (const [itemId, money] of dump.itemMoneyLoot.entries()) {
+      if (!itemById.has(itemId)) continue;
+      await db
+        .update(schema.items)
+        .set({
+          containerMoneyMinCopper: money.minCopper,
+          containerMoneyMaxCopper: money.maxCopper,
+          updatedAt: now,
+        })
+        .where(eq(schema.items.id, itemId));
+      containerMoneyItemsUpdated += 1;
+    }
+
+    // 3b. Refresh & upsert container / clam / junkbox loot (`item_container_loot`)
     const containerRows: Array<typeof schema.itemContainerLoot.$inferInsert> = [];
     for (const [containerItemId, rawRows] of dump.itemLoot.entries()) {
       if (!itemById.has(containerItemId)) continue;
       const drops = resolveCmangosLootEntry(rawRows, dump.referenceLoot, {
-        maxReferenceSize: 45,
-        minEffectiveRate: 0.002,
+        maxReferenceSize: 65,
+        minEffectiveRate: 0.0001,
       });
       for (const drop of drops) {
         if (!itemById.has(drop.itemId) || drop.itemId === containerItemId) continue;
@@ -265,6 +349,10 @@ export async function runCmangosLootSync(options: {
         });
       }
     }
+
+    await db
+      .delete(schema.itemContainerLoot)
+      .where(eq(schema.itemContainerLoot.source, "cmangos_classic_db"));
 
     for (let i = 0; i < containerRows.length; i += 400) {
       const chunk = containerRows.slice(i, i + 400);
@@ -294,8 +382,8 @@ export async function runCmangosLootSync(options: {
       const rawLoot = dump.gameobjectLoot.get(obj.lootId);
       if (!rawLoot || rawLoot.length === 0) continue;
       const drops = resolveCmangosLootEntry(rawLoot, dump.referenceLoot, {
-        maxReferenceSize: 45,
-        minEffectiveRate: 0.005,
+        maxReferenceSize: 65,
+        minEffectiveRate: 0.002,
       }).filter((d) => {
         const item = itemById.get(d.itemId);
         if (!item) return false;
@@ -383,7 +471,10 @@ export async function runCmangosLootSync(options: {
         .set({
           status: "succeeded",
           recordsProcessed:
-            resolvedBatch.length + containerRows.length + worldObjectLootRows.length,
+            resolvedBatch.length +
+            pickpocketLootRowsUpserted +
+            containerRows.length +
+            worldObjectLootRows.length,
           recordsFailed: 0,
           finishedAt: new Date(),
         })
@@ -393,7 +484,9 @@ export async function runCmangosLootSync(options: {
     return {
       creaturesWithLoot: creatureIdsWithLoot.size,
       creatureLootRowsUpserted: resolvedBatch.length,
+      pickpocketLootRowsUpserted,
       creaturesBackfilledMeta,
+      containerMoneyItemsUpdated,
       containerLootRowsUpserted: containerRows.length,
       worldObjectsUpserted: validWorldObjects.length,
       worldObjectLootRowsUpserted: worldObjectLootRows.length,

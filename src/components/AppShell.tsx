@@ -8,6 +8,7 @@ import {
   Bookmark,
   Coins,
   Dice5,
+  KeyRound,
   Search,
   Store,
   TrendingUp,
@@ -56,6 +57,7 @@ interface SearchResultPayload {
 
 const NAV_ITEMS = [
   { href: "/", label: "Farm Rankings", icon: Coins },
+  { href: "/dungeons", label: "Solo Dungeon Runs", icon: KeyRound },
   { href: "/market", label: "Auction House", icon: Store },
   { href: "/simulator", label: "Simulator", icon: Dice5 },
   { href: "/watchlist", label: "Watchlist", icon: Bookmark },

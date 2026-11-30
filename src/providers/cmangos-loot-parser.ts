@@ -19,6 +19,7 @@ export interface CmangosCreatureMeta {
   minGold: number | null;
   maxGold: number | null;
   lootId: number;
+  pickpocketLootId: number;
   skinningLootId: number;
 }
 
@@ -248,8 +249,22 @@ export function resolveCmangosLootEntry(
 
       if (r.mincountOrRef < 0) {
         const refId = -r.mincountOrRef;
-        const refRows = references.get(refId);
-        if (!refRows || refRows.length === 0 || refRows.length > maxRefSize) {
+        const allRefRows = references.get(refId);
+        if (!allRefRows || allRefRows.length === 0) {
+          continue;
+        }
+        // CMaNGOS multi-group reference tables (e.g. Junkboxes 16882–16885) have multiple parent
+        // rows pointing to the same -refId with `item === groupId` selecting ONE specific subgroup
+        // inside `reference_loot_template` (e.g., group 4 = 100% poisons, group 1 = 0.1% epics).
+        const isSubgroupReference =
+          r.groupId > 0 &&
+          r.item === r.groupId &&
+          allRefRows.some((rr) => rr.groupId === r.groupId) &&
+          allRefRows.some((rr) => rr.groupId !== r.groupId);
+        const refRows = isSubgroupReference
+          ? allRefRows.filter((rr) => rr.groupId === r.groupId)
+          : allRefRows;
+        if (refRows.length === 0 || refRows.length > maxRefSize) {
           continue;
         }
         const rolls = Math.max(1, Math.min(10, r.maxcount));
@@ -293,8 +308,10 @@ export interface CmangosSpawnStats {
 export interface ParsedCmangosDump {
   creatures: Map<number, CmangosCreatureMeta>;
   creatureLoot: Map<number, CmangosLootRow[]>;
+  pickpocketLoot: Map<number, CmangosLootRow[]>;
   referenceLoot: Map<number, CmangosLootRow[]>;
   itemLoot: Map<number, CmangosLootRow[]>;
+  itemMoneyLoot: Map<number, { minCopper: number; maxCopper: number }>;
   worldObjects: Map<number, CmangosWorldObjectMeta>;
   gameobjectLoot: Map<number, CmangosLootRow[]>;
   creatureSpawns: Map<number, CmangosSpawnStats>;
@@ -338,8 +355,10 @@ export async function parseCmangosGzipDump(
   const result: ParsedCmangosDump = {
     creatures: new Map(),
     creatureLoot: new Map(),
+    pickpocketLoot: new Map(),
     referenceLoot: new Map(),
     itemLoot: new Map(),
+    itemMoneyLoot: new Map(),
     worldObjects: new Map(),
     gameobjectLoot: new Map(),
     creatureSpawns: new Map(),
@@ -498,6 +517,11 @@ export async function parseCmangosGzipDump(
         line.slice("INSERT INTO `creature_loot_template` VALUES ".length)
       );
       for (const t of tuples) pushLootRow(result.creatureLoot, t);
+    } else if (line.startsWith("INSERT INTO `pickpocketing_loot_template` VALUES ")) {
+      const tuples = parseSqlValueTuples(
+        line.slice("INSERT INTO `pickpocketing_loot_template` VALUES ".length)
+      );
+      for (const t of tuples) pushLootRow(result.pickpocketLoot, t);
     } else if (line.startsWith("INSERT INTO `reference_loot_template` VALUES ")) {
       const tuples = parseSqlValueTuples(
         line.slice("INSERT INTO `reference_loot_template` VALUES ".length)
@@ -508,6 +532,27 @@ export async function parseCmangosGzipDump(
         line.slice("INSERT INTO `item_loot_template` VALUES ".length)
       );
       for (const t of tuples) pushLootRow(result.itemLoot, t);
+    } else if (line.startsWith("INSERT INTO `item_template` VALUES ")) {
+      const tuples = parseSqlValueTuples(
+        line.slice("INSERT INTO `item_template` VALUES ".length)
+      );
+      for (const t of tuples) {
+        if (t.length < 114) continue;
+        const entry = Number(t[0]);
+        const minMoney = Number(t[t.length - 4]);
+        const maxMoney = Number(t[t.length - 3]);
+        if (
+          Number.isInteger(entry) &&
+          entry > 0 &&
+          ((Number.isFinite(minMoney) && minMoney > 0) ||
+            (Number.isFinite(maxMoney) && maxMoney > 0))
+        ) {
+          const mn = Number.isFinite(minMoney) && minMoney > 0 ? Math.round(minMoney) : 0;
+          const mx =
+            Number.isFinite(maxMoney) && maxMoney >= mn ? Math.round(maxMoney) : mn;
+          result.itemMoneyLoot.set(entry, { minCopper: mn, maxCopper: mx });
+        }
+      }
     } else if (line.startsWith("INSERT INTO `gameobject_loot_template` VALUES ")) {
       const tuples = parseSqlValueTuples(
         line.slice("INSERT INTO `gameobject_loot_template` VALUES ".length)
@@ -526,6 +571,7 @@ export async function parseCmangosGzipDump(
         const minGold = Number(t[54]);
         const maxGold = Number(t[55]);
         const lootId = Number(t[56]);
+        const pickpocketLootId = Number(t[57]);
         const skinningLootId = Number(t[58]);
         result.creatures.set(entry, {
           entry,
@@ -534,6 +580,10 @@ export async function parseCmangosGzipDump(
           minGold: Number.isFinite(minGold) && minGold > 0 ? Math.round(minGold) : null,
           maxGold: Number.isFinite(maxGold) && maxGold > 0 ? Math.round(maxGold) : null,
           lootId: Number.isInteger(lootId) && lootId > 0 ? lootId : 0,
+          pickpocketLootId:
+            Number.isInteger(pickpocketLootId) && pickpocketLootId > 0
+              ? pickpocketLootId
+              : 0,
           skinningLootId:
             Number.isInteger(skinningLootId) && skinningLootId > 0
               ? skinningLootId
