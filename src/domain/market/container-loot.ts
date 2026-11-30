@@ -5,6 +5,7 @@ export interface ContainerContainedItem {
   containerItemId: number;
   containedItemId: number;
   containedItemName: string;
+  itemClass?: string | null;
   quality: number;
   bindType: BindType;
   vendorSellCopper: number;
@@ -74,6 +75,7 @@ export function expandContainerLootDrops(
       expanded.push({
         itemId: c.containedItemId,
         itemName: c.containedItemName,
+        itemClass: c.itemClass ?? null,
         quality: c.quality,
         bindType: c.bindType,
         vendorSellCopper: c.vendorSellCopper,

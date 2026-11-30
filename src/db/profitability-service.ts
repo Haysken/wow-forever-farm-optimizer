@@ -15,6 +15,12 @@ import {
   type LootDropInput,
   type ProfitabilityParams,
 } from "@/domain/profitability";
+import {
+  buildCategorySummaries,
+  isClassificationExcluded,
+  normalizeExcludedClassifications,
+  type CategoryDropSummary,
+} from "@/domain/profitability/ranking-filters";
 import { TtlCache } from "@/lib/cache";
 import type { ConfidenceTier, MarketFaction } from "@/providers/types";
 
@@ -22,7 +28,8 @@ interface CachedCreatureRankingRecord {
   creature: typeof schema.creatures.$inferSelect;
   baseProfitAt1000Kph: CreatureProfitabilityResult;
   bestDropTrend7dPct: number | null;
-  categories: Set<string>;
+  byCategory: Map<string, CategoryDropSummary>;
+  trendByItem: Map<number, number | null>;
   searchableNamesLower: string;
   itemIds: Set<number>;
   maxQuality: number;
@@ -54,6 +61,7 @@ export interface RankingQueryOptions {
   minItemPriceCopper?: number;
   minEgphCopper?: number;
   allowedConfidenceTiers?: ConfidenceTier[];
+  excludeClassifications?: string[];
   search?: string;
   sortBy?:
     | "egph_adjusted"
@@ -78,6 +86,9 @@ export interface RankedCreatureRow {
   zoneName: string | null;
   profitability: CreatureProfitabilityResult;
   bestDropTrend7dPct: number | null;
+  activeCategory: string | null;
+  categoryEgphAdjustedCopper: number | null;
+  categoryEgphGrossCopper: number | null;
 }
 
 export async function getAvailableMarkets() {
@@ -147,6 +158,7 @@ export async function loadCreatureProfitInput(
   const baseLoot: LootDropInput[] = rows.map((r) => ({
     itemId: r.item.id,
     itemName: r.item.name,
+    itemClass: r.item.itemClass,
     quality: r.item.quality,
     bindType: r.item.bindType,
     vendorSellCopper: r.item.vendorSellCopper,
@@ -298,7 +310,6 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
         creature: typeof schema.creatures.$inferSelect;
         loot: LootDropInput[];
         trendByItem: Map<number, number | null>;
-        categories: Set<string>;
       }
     >();
 
@@ -309,13 +320,8 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
           creature: row.creature,
           loot: [],
           trendByItem: new Map(),
-          categories: new Set(),
         };
         byCreature.set(row.creature.id, entry);
-      }
-
-      if (row.item.itemClass) {
-        entry.categories.add(row.item.itemClass.toLowerCase());
       }
 
       const trend7d =
@@ -328,6 +334,7 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
       entry.loot.push({
         itemId: row.item.id,
         itemName: row.item.name,
+        itemClass: row.item.itemClass,
         quality: row.item.quality,
         bindType: row.item.bindType,
         vendorSellCopper: row.item.vendorSellCopper,
@@ -390,7 +397,7 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
 
     const records: CachedCreatureRankingRecord[] = [];
 
-    for (const { creature, loot: baseLoot, trendByItem, categories } of byCreature.values()) {
+    for (const { creature, loot: baseLoot, trendByItem } of byCreature.values()) {
       const unpacked = expandContainerLootDrops(baseLoot, containerContents);
       const loot = expandLootDropsWithVariants(unpacked, variantsByItem, {
         targetRegion,
@@ -428,13 +435,15 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
       const bestDropTrend7dPct = prof.bestDrop
         ? (trendByItem.get(prof.bestDrop.itemId) ?? null)
         : null;
+      const byCategory = buildCategorySummaries(prof.items);
 
       // Strip per-item breakdown array in cached ranking summary to keep memory tiny & payloads fast
       records.push({
         creature,
         baseProfitAt1000Kph: { ...prof, items: [] },
         bestDropTrend7dPct,
-        categories,
+        byCategory,
+        trendByItem,
         searchableNamesLower: names.join("\n"),
         itemIds,
         maxQuality,
@@ -453,11 +462,17 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
   const numericSearch = /^\d+$/.test(searchLower) ? Number(searchLower) : null;
   const zoneLower = options.zoneName?.trim().toLowerCase() ?? "";
   const categoryLower = options.itemCategory?.trim().toLowerCase() ?? "";
+  const excludedClassifications = normalizeExcludedClassifications(
+    options.excludeClassifications
+  );
 
   const evaluated: Omit<RankedCreatureRow, "rank">[] = [];
 
   for (const rec of cached.records) {
     const { creature, baseProfitAt1000Kph } = rec;
+    if (isClassificationExcluded(creature.classification, excludedClassifications)) {
+      continue;
+    }
     if (zoneLower && (creature.primaryZoneName ?? "").toLowerCase() !== zoneLower) {
       continue;
     }
@@ -475,6 +490,12 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
     ) {
       continue;
     }
+
+    const catSummary = categoryLower ? rec.byCategory.get(categoryLower) : undefined;
+    if (categoryLower && !catSummary) {
+      continue;
+    }
+
     if (searchLower) {
       const nameHit = creature.name.toLowerCase().includes(searchLower);
       const zoneHit = (creature.primaryZoneName ?? "")
@@ -485,18 +506,22 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
         rec.searchableNamesLower.includes(searchLower);
       if (!nameHit && !zoneHit && !itemHit) continue;
     }
-    if (options.minQuality !== undefined && rec.maxQuality < options.minQuality) {
+
+    const effectiveMaxQuality = catSummary ? catSummary.maxQuality : rec.maxQuality;
+    const effectiveMaxDropRate = catSummary ? catSummary.maxDropRate : rec.maxDropRate;
+    const effectiveMaxPrice = catSummary
+      ? catSummary.maxUnitCopper
+      : rec.maxItemPriceCopper;
+
+    if (options.minQuality !== undefined && effectiveMaxQuality < options.minQuality) {
       continue;
     }
-    if (categoryLower && !rec.categories.has(categoryLower)) {
-      continue;
-    }
-    if (options.minDropRate !== undefined && rec.maxDropRate < options.minDropRate) {
+    if (options.minDropRate !== undefined && effectiveMaxDropRate < options.minDropRate) {
       continue;
     }
     if (
       options.minItemPriceCopper !== undefined &&
-      rec.maxItemPriceCopper < options.minItemPriceCopper
+      effectiveMaxPrice < options.minItemPriceCopper
     ) {
       continue;
     }
@@ -511,15 +536,32 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
     const egpkLiquidityAdjustedCopper = Math.round(egphLiquidityAdjustedCopper / K);
     const egpkGrossEvCopper = Math.round(egphGrossEvCopper / K);
 
+    const categoryEgphAdjustedCopper = catSummary
+      ? Math.round(catSummary.categoryAdjEvPerKillCopper * K)
+      : null;
+    const categoryEgphGrossCopper = catSummary
+      ? Math.round(catSummary.categoryGrossEvPerKillCopper * K)
+      : null;
+
+    const effectiveEgphForMinFilter =
+      categoryEgphAdjustedCopper ?? egphLiquidityAdjustedCopper;
     if (
       options.minEgphCopper !== undefined &&
-      egphLiquidityAdjustedCopper < options.minEgphCopper
+      effectiveEgphForMinFilter < options.minEgphCopper
     ) {
       continue;
     }
 
+    const activeBestDrop = catSummary
+      ? catSummary.bestDrop
+      : baseProfitAt1000Kph.bestDrop;
+    const bestDropTrend7dPct = activeBestDrop
+      ? (rec.trendByItem.get(activeBestDrop.itemId) ?? null)
+      : rec.bestDropTrend7dPct;
+
     const profitability: CreatureProfitabilityResult = {
       ...baseProfitAt1000Kph,
+      bestDrop: activeBestDrop,
       egphLiquidityAdjustedCopper,
       egphGrossEvCopper,
       egpkLiquidityAdjustedCopper,
@@ -543,7 +585,10 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
       classification: creature.classification,
       zoneName: creature.primaryZoneName,
       profitability,
-      bestDropTrend7dPct: rec.bestDropTrend7dPct,
+      bestDropTrend7dPct,
+      activeCategory: options.itemCategory?.trim() || null,
+      categoryEgphAdjustedCopper,
+      categoryEgphGrossCopper,
     });
   }
 
@@ -551,11 +596,14 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
   evaluated.sort((a, b) => {
     switch (sortBy) {
       case "egph_gross":
-        return b.profitability.egphGrossEvCopper - a.profitability.egphGrossEvCopper;
+        return (
+          (b.categoryEgphGrossCopper ?? b.profitability.egphGrossEvCopper) -
+          (a.categoryEgphGrossCopper ?? a.profitability.egphGrossEvCopper)
+        );
       case "egpk":
         return (
-          b.profitability.egpkLiquidityAdjustedCopper -
-          a.profitability.egpkLiquidityAdjustedCopper
+          (b.categoryEgphAdjustedCopper ?? b.profitability.egpkLiquidityAdjustedCopper) -
+          (a.categoryEgphAdjustedCopper ?? a.profitability.egpkLiquidityAdjustedCopper)
         );
       case "best_item_value":
         return (
@@ -577,9 +625,12 @@ export async function computeFarmRankings(options: RankingQueryOptions): Promise
       case "egph_adjusted":
       default:
         return (
-          b.profitability.egphLiquidityAdjustedCopper -
-            a.profitability.egphLiquidityAdjustedCopper ||
-          b.profitability.egphGrossEvCopper - a.profitability.egphGrossEvCopper
+          (b.categoryEgphAdjustedCopper ??
+            b.profitability.egphLiquidityAdjustedCopper) -
+            (a.categoryEgphAdjustedCopper ??
+              a.profitability.egphLiquidityAdjustedCopper) ||
+          (b.categoryEgphGrossCopper ?? b.profitability.egphGrossEvCopper) -
+            (a.categoryEgphGrossCopper ?? a.profitability.egphGrossEvCopper)
         );
     }
   });

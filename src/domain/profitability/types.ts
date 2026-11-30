@@ -63,6 +63,7 @@ export interface LootDropInput {
   variantCountForBase?: number | null;
   variantPriceNote?: string | null;
   itemName: string;
+  itemClass?: string | null;
   quality: number;
   bindType: BindType;
   vendorSellCopper: number;
@@ -162,6 +163,7 @@ export interface ItemContribution {
   variantCountForBase: number | null;
   variantPriceNote: string | null;
   itemName: string;
+  itemClass: string | null;
   quality: number;
   lootMethod: LootMethod;
   liquidationChannel: LiquidationChannel;
